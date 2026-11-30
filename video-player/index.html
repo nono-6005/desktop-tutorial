@@ -275,19 +275,26 @@
     const firstNew = items.length;
     const save = $('saveLib').checked;
     if (save && navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-    let failed = 0;
+    const added = [];
     for (const f of vids) {
-      const it = { id: uid(), name: f.name, size: f.size, type: f.type, url: URL.createObjectURL(f), saved: false, remote: false, order: Date.now() + items.length };
-      items.push(it);
-      if (save) {
-        try { await dbPut({ id: it.id, name: f.name, size: f.size, type: f.type, blob: f, order: it.order }); it.saved = true; }
-        catch (e) { failed++; }
-      }
+      const it = { id: uid(), name: f.name, size: f.size, type: f.type, url: URL.createObjectURL(f), saved: false, saving: save, remote: false, order: Date.now() + items.length };
+      items.push(it); added.push([it, f]);
     }
-    if (failed) toast(`容量不足などで ${failed} 本は端末に保存できませんでした（今回のみ再生できます）`);
-    render(); updateStorage();
+    render();
+    // 保存を待たずにすぐ再生する（大きい動画の保存は時間がかかるため）
     if (current < 0 || video.paused) play(firstNew);
     if (subs.length) loadSubtitle(subs[0]);
+    if (!save) return;
+    let failed = 0;
+    for (const [it, f] of added) {
+      try { await dbPut({ id: it.id, name: f.name, size: f.size, type: f.type, blob: f, order: it.order }); it.saved = items.includes(it); }
+      catch (e) { failed++; }
+      it.saving = false;
+      if (it.saved === false && items.includes(it) === false) { try { await dbDel(it.id); } catch {} }
+      render();
+    }
+    if (failed) toast(`容量不足などで ${failed} 本は端末に保存できませんでした（今回のみ再生できます）`);
+    updateStorage();
   }
 
   function addUrl(url) {
@@ -322,7 +329,7 @@
       const meta = document.createElement('div'); meta.className = 'meta';
       const name = document.createElement('div'); name.className = 'name'; name.textContent = (i === current ? '▶ ' : '') + it.name; name.title = it.name;
       const sub = document.createElement('div'); sub.className = 'sub';
-      sub.textContent = [it.remote ? 'URL' : fmtSize(it.size), p && p.d ? `${fmt(p.t)} / ${fmt(p.d)}` : '', it.saved ? '保存済み' : (it.remote ? '' : '一時')].filter(Boolean).join(' ・ ');
+      sub.textContent = [it.remote ? 'URL' : fmtSize(it.size), p && p.d ? `${fmt(p.t)} / ${fmt(p.d)}` : '', it.saving ? '保存中…' : it.saved ? '保存済み' : (it.remote ? '' : '一時')].filter(Boolean).join(' ・ ');
       const prog = document.createElement('div'); prog.className = 'prog'; prog.innerHTML = `<i style="width:${pct}%"></i>`;
       meta.append(name, sub, prog);
       const del = document.createElement('button'); del.textContent = '✕'; del.title = '削除';
@@ -340,15 +347,23 @@
     clearAB(); clearSubtitle();
     stage.classList.remove('empty');
     video.src = it.url;
+    video.load();
     $('nowTitle').textContent = it.name;
     document.title = it.name + ' - 動画プレイヤー';
-    video.addEventListener('loadedmetadata', function once() {
-      video.removeEventListener('loadedmetadata', once);
+    const resume = () => {
+      if (items[current] !== it) return;
       const p = positions[keyOf(it)];
       if (p && p.t > 5 && p.t < video.duration - 5) { video.currentTime = p.t; toast(`前回の続き ${fmt(p.t)} から再生`); }
       video.playbackRate = prefs.speed;
-      if (autoplay) video.play().catch(() => {});
-    });
+    };
+    if (video.readyState >= 1) resume();
+    else video.addEventListener('loadedmetadata', resume, { once: true });
+    // iPhone などはメタデータを先読みしないため、読み込み完了を待たずに play() を呼ぶ
+    if (autoplay) {
+      video.play().catch((e) => {
+        if (e && e.name === 'NotAllowedError') toast('▶ を押すと再生します');
+      });
+    }
     render();
     setupMediaSession(it);
   }
