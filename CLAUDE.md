@@ -71,6 +71,8 @@ A PWA video player for files on the device, fully local (no uploads):
 - Speed (0.25–3x), ±10s skip, A-B repeat, loop, continuous play
 - Subtitles (.srt auto-converted to .vtt / .vtt), frame snapshot → PNG, PiP, fullscreen
 - Keyboard shortcuts, double-tap left/right to seek on mobile, Media Session (lock screen controls)
+- Background playback: on touch devices, when the app is hidden/locked playback hands off to an `<audio>` element at the same position (browsers pause `<video>` in background), and returns to the video on come-back; toggle `prefs.bg`
+- SD card / folder: "📁 SD/フォルダ" uses `showDirectoryPicker` to register videos as links (FileSystemFileHandle stored in IndexedDB, no copy); permission is re-requested on tap after restart. Falls back to a session-only `webkitdirectory` input
 - Optional direct video URL playback (the SW never caches cross-origin or media requests)
 - Offline support via Service Worker, PWA installation
 
