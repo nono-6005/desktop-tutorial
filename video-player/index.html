@@ -209,7 +209,7 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const APP_VER = 'v7';
+  const APP_VER = 'v8';
   const video = $('video'), stage = $('stage'), bgAudio = $('bgAudio');
   let bgActive = false;   // バックグラウンド中は <audio> で再生（動画は止める）
   let userPaused = false; // ユーザー操作で止めたか（ブラウザによる自動停止と区別）
@@ -536,20 +536,42 @@
   video.addEventListener('ended', () => { if (!bgActive) onEnded(); });
   bgAudio.addEventListener('ended', () => { if (bgActive) onEnded(); });
   const ERR_NAMES = { 1: 'ABORTED（読み込みが中断）', 2: 'NETWORK（ファイルを読み出せない）', 3: 'DECODE（映像/音声をデコードできない）', 4: 'SRC_NOT_SUPPORTED（形式/コーデック非対応、またはファイルにアクセスできない）' };
+  // ファイルの先頭バイトから「本当の形式」を判定する（拡張子が .mp4 でも中身が違うことがある）
+  function sniff(u) {
+    const asc = (o, n) => String.fromCharCode(...u.slice(o, o + n));
+    const hex = [...u.slice(0, 16)].map((x) => x.toString(16).padStart(2, '0')).join(' ');
+    let fmt = null, ok = false, advice = '';
+    if (u.length >= 12 && asc(4, 4) === 'ftyp') { fmt = 'MP4/MOV (' + asc(8, 4) + ')'; ok = true; }
+    else if (['moov', 'mdat', 'free', 'wide', 'skip'].includes(asc(4, 4))) { fmt = 'MP4系（ftypなし）'; ok = true; }
+    else if (asc(0, 4) === 'RIFF' && asc(8, 4) === 'AVI ') { fmt = 'AVI'; advice = '中身は AVI です。Chrome では再生できません（mp4 に変換するか、VLC などの再生アプリで開いてください）'; }
+    else if (u[0] === 0x30 && u[1] === 0x26 && u[2] === 0xb2 && u[3] === 0x75) { fmt = 'WMV/ASF'; advice = '中身は WMV/ASF です。Chrome では再生できません（変換するか、VLC などで開いてください）'; }
+    else if (u[0] === 0x1a && u[1] === 0x45 && u[2] === 0xdf && u[3] === 0xa3) { fmt = 'MKV/WebM'; ok = true; }
+    else if (asc(0, 3) === 'FLV') { fmt = 'FLV'; advice = '中身は FLV です。Chrome では再生できません（変換が必要）'; }
+    else if (u[0] === 0 && u[1] === 0 && u[2] === 1 && (u[3] === 0xba || u[3] === 0xb3)) { fmt = 'MPEG-PS (VOB/MPG)'; advice = '中身は MPEG-PS（DVD系）です。Chrome では再生できません（変換が必要）'; }
+    else if (u[0] === 0x47 && u[188] === 0x47) { fmt = 'MPEG-TS'; advice = '中身は MPEG-TS です。Chrome では再生できません（mp4 に変換するか、VLC などで開いてください）'; }
+    else if (u[4] === 0x47 && u[196] === 0x47) { fmt = 'M2TS (Blu-ray系)'; advice = '中身は M2TS です。Chrome では再生できません（変換が必要）'; }
+    else if (asc(0, 4) === 'OggS') { fmt = 'Ogg'; ok = true; }
+    else if (asc(0, 4) === '.RMF') { fmt = 'RealMedia'; advice = '中身は RealMedia です。Chrome では再生できません（変換が必要）'; }
+    else if (u.slice(0, 64).every((x) => x === 0)) { fmt = '先頭が空（ゼロ）'; advice = '先頭が空のデータです。ダウンロードが途中で止まったか、ファイルが壊れている可能性があります。元のファイルをコピーし直してください'; }
+    else { fmt = '不明'; advice = '標準的な動画形式として認識できません。暗号化（DRM保護）・独自形式・破損のいずれかの可能性が高く、ブラウザでは再生できません。パソコンや他のプレイヤー（VLC など）で開けるか確認してください。そちらで再生できる場合は、変換して mp4(H.264) にすると見られます'; }
+    return { fmt, ok, advice, hex };
+  }
   async function probeFile(f) {
     const GB = 1024 * 1024 * 1024;
     const offs = [...new Set([0, GB, 2 * GB, 3 * GB, 4 * GB, Math.max(0, f.size - 16)])].filter((o) => o < f.size).sort((x, y) => x - y);
     const res = [];
-    let sig = '';
+    let sn = null;
     const label = (o) => (o === 0 ? '先頭' : o === Math.max(0, f.size - 16) ? '末尾' : Math.round(o / GB) + 'GB地点');
     for (const o of offs) {
       try {
-        const buf = new Uint8Array(await f.slice(o, o + 16).arrayBuffer());
-        if (o === 0) sig = String.fromCharCode(...buf.slice(4, 12));
+        const buf = new Uint8Array(await f.slice(o, o + (o === 0 ? 512 : 16)).arrayBuffer());
+        if (o === 0) sn = sniff(buf);
         res.push(`${label(o)}:OK`);
       } catch (e) { res.push(`${label(o)}:失敗(${(e && e.name) || e})`); }
     }
-    return `ファイルの読み出しテスト → ${res.join(' / ')}${sig ? '（' + (sig.startsWith('ftyp') ? 'MP4 ' + sig.slice(4) : '先頭データが想定外') + '）' : ''}`;
+    const readable = !res.some((x) => x.includes('失敗'));
+    const text = `ファイルの読み出しテスト → ${res.join(' / ')}` + (sn ? `\n中身の形式: ${sn.fmt}（先頭バイト: ${sn.hex}）` : '');
+    return { text, sn, readable };
   }
   function showError() {
     if (current < 0 || bgActive) return;
@@ -575,12 +597,18 @@
     }
     lines.push(`別方式(ストリーミング): ${it.swNoCtl ? '使えません（Service Worker未起動。アプリを閉じて開き直してください）' : it.swTried ? '試しましたが失敗' : '未実行'} / 版 ${APP_VER}`);
     const esc = (l) => l.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
-    const paint = (extra) => {
-      $('errBox').innerHTML = '<b>▶ 再生できませんでした</b>' + lines.concat(extra ? [extra] : [], tips).map(esc).join('<br>');
+    const paint = (extra, tipsOverride) => {
+      $('errBox').innerHTML = '<b>▶ 再生できませんでした</b>' + lines.concat(extra ? extra.split('\n') : [], tipsOverride || tips).map(esc).join('<br>');
       $('errBox').classList.add('show');
     };
     paint('');
-    if (it.file) probeFile(it.file).then((r) => { if (items[current] === it && $('errBox').classList.contains('show')) paint(r); });
+    if (it.file) probeFile(it.file).then((r) => {
+      if (items[current] !== it || !$('errBox').classList.contains('show')) return;
+      let t = null;
+      if (r.readable && r.sn && !r.sn.ok) t = ['【原因】SDカードは正常に読めています。ファイルの中身が ' + r.sn.fmt + ' で、拡張子(.mp4)と一致していません。', r.sn.advice];
+      else if (!r.readable) t = ['【原因】ファイルの一部が読み出せません。SDカードの接触・ファイル破損、またはアクセス権の問題です。内蔵ストレージにコピーしてから選び直してください'];
+      paint(r.text, t);
+    });
   }
 
   // ---------- 巨大ファイル用：Service Worker 経由の Range ストリーミング ----------
