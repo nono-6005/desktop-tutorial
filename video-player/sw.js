@@ -1,4 +1,4 @@
-const CACHE_NAME = 'video-player-v8';
+const CACHE_NAME = 'video-player-v9';
 const ASSETS_TO_CACHE = [
   './index.html',
   './manifest.json',
