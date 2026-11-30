@@ -110,7 +110,7 @@
   <img src="./icons/icon.svg" alt="">
   <h1>動画プレイヤー</h1>
   <label class="btn primary" for="fileInput">＋ 動画を開く</label>
-  <input type="file" id="fileInput" accept="video/*,.mkv,.mov,.m4v,.webm,.mp4" multiple>
+  <input type="file" id="fileInput" accept="video/*,.mp4,.m4v,.mov,.qt,.webm,.mkv,.mk3d,.ogv,.ogg,.avi,.wmv,.asf,.flv,.f4v,.3gp,.3g2,.ts,.mts,.m2ts,.m2t,.mpg,.mpeg,.mpe,.m1v,.m2v,.vob,.mxf,.divx,.xvid,.rm,.rmvb,.dv,.hevc,.h264,.264,.y4m" multiple>
 </header>
 
 <main>
@@ -199,6 +199,13 @@
   const $ = (id) => document.getElementById(id);
   const video = $('video'), stage = $('stage');
 
+  // 受け付ける動画の拡張子（実際に再生できるかはブラウザが対応するコーデック次第）
+  const VIDEO_EXTS = 'mp4 m4v mov qt webm mkv mk3d ogv ogg avi wmv asf flv f4v 3gp 3g2 ts mts m2ts m2t mpg mpeg mpe m1v m2v vob mxf divx xvid rm rmvb dv hevc h264 264 y4m'.split(' ');
+  const VIDEO_EXT_RE = new RegExp('\\.(' + VIDEO_EXTS.join('|') + ')$', 'i');
+  const extOf = (name) => (name.match(/\.([^.]+)$/) || [, ''])[1].toLowerCase();
+  // ブラウザでは基本的に再生できない形式（ファイルは開けるが、変換が必要）
+  const HARD_EXTS = ['avi', 'wmv', 'asf', 'flv', 'f4v', 'mpg', 'mpeg', 'mpe', 'm1v', 'm2v', 'vob', 'mxf', 'divx', 'xvid', 'rm', 'rmvb', 'dv', 'hevc', 'h264', '264', 'y4m', 'mts', 'm2ts', 'm2t', 'ts'];
+
   // ---------- 状態 ----------
   // item: { id, name, size, type, url (object URL or remote), saved (bool), remote (bool) }
   let items = [];
@@ -268,7 +275,7 @@
 
   // ---------- プレイリスト ----------
   async function addFiles(files) {
-    const vids = [...files].filter((f) => f.type.startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv|ogv|avi)$/i.test(f.name));
+    const vids = [...files].filter((f) => f.type.startsWith('video/') || VIDEO_EXT_RE.test(f.name));
     const subs = [...files].filter((f) => /\.(srt|vtt)$/i.test(f.name));
     if (!vids.length && subs.length) { loadSubtitle(subs[0]); return; }
     if (!vids.length) { toast('動画ファイルが見つかりませんでした'); return; }
@@ -282,7 +289,7 @@
     }
     render();
     // 保存を待たずにすぐ再生する（大きい動画の保存は時間がかかるため）
-    if (current < 0 || video.paused) play(firstNew);
+    play(firstNew); // 選んだ動画を必ず再生する
     if (subs.length) loadSubtitle(subs[0]);
     if (!save) return;
     let failed = 0;
@@ -400,8 +407,16 @@
   video.addEventListener('error', () => {
     if (current < 0) return;
     const it = items[current];
-    toast(it.remote ? 'このURLは再生できませんでした（直接リンク・CORS・形式を確認）' : 'この形式はこのブラウザで再生できません（mp4/webm 推奨）');
+    toast(it.remote ? 'このURLは再生できませんでした（直接リンク・CORS・形式を確認）' : unplayableMsg(it.name));
   });
+
+  function unplayableMsg(name) {
+    const e = extOf(name);
+    if (HARD_EXTS.includes(e)) return `.${e} 形式はブラウザでは再生できないことが多いです。mp4 (H.264) に変換すると再生できます`;
+    if (e === 'mkv' || e === 'mk3d') return '.mkv はブラウザによって再生できません（Chrome/Edge推奨、または mp4 に変換）';
+    if (e === 'mov' || e === 'qt') return 'この .mov は再生できませんでした（HEVC の場合は Safari、または mp4 に変換）';
+    return `この動画（.${e || '不明'}）はこのブラウザで再生できません（mp4/webm 推奨）`;
+  }
 
   // ---------- 再生ボタン類 ----------
   const syncPlayBtn = () => { $('btnPlay').textContent = video.paused ? '▶ 再生' : '⏸ 停止'; };
