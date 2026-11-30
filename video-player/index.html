@@ -116,7 +116,7 @@
   <img src="./icons/icon.svg" alt="">
   <h1>動画プレイヤー</h1>
   <button class="btn" id="btnDir" title="SDカードやフォルダ内の動画を、コピーせずそのまま登録">📁 SD/フォルダ</button>
-  <label class="btn primary" for="fileInput">＋ 動画を開く</label>
+  <button class="btn primary" id="btnOpen">＋ 動画を開く</button>
   <input type="file" id="dirInput" webkitdirectory multiple accept=".mkv,.mov,.mp4,.m4v,.webm,.avi,.3gp,.ts,.mts,.m2ts,.mpg,.mpeg">
   <input type="file" id="fileInput" accept=".mp4,.m4v,.mov,.qt,.webm,.mkv,.mk3d,.ogv,.ogg,.avi,.wmv,.asf,.flv,.f4v,.3gp,.3g2,.ts,.mts,.m2ts,.m2t,.mpg,.mpeg,.mpe,.m1v,.m2v,.vob,.mxf,.divx,.xvid,.rm,.rmvb,.dv,.hevc,.h264,.264,.y4m" multiple>
 </header>
@@ -131,7 +131,7 @@
       <div class="drop">
         <div class="big">🎬</div>
         <div>動画ファイルをここにドラッグ＆ドロップ<br>または「＋ 動画を開く」</div>
-        <label class="btn" for="fileInput">ファイルを選ぶ</label>
+        <button class="btn" id="btnOpen2">ファイルを選ぶ</button>
       </div>
       <div class="flash center" id="flashC"></div>
       <div class="flash left" id="flashL"></div>
@@ -218,7 +218,7 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const APP_VER = 'v12';
+  const APP_VER = 'v13';
   const video = $('video'), stage = $('stage'), bgAudio = $('bgAudio');
   let bgActive = false;   // バックグラウンド中は <audio> で再生（動画は止める）
   let userPaused = false; // ユーザー操作で止めたか（ブラウザによる自動停止と区別）
@@ -313,6 +313,45 @@
   }
 
   // ---------- プレイリスト ----------
+  // ---------- ファイルを開く ----------
+  // showOpenFilePicker が使えるブラウザでは、選んだファイルの「場所(ハンドル)」を覚える。
+  // → 開き直しても履歴/一覧からそのまま再生できる（許可を求めるだけ。コピーなし）。
+  // 使えないブラウザ（現状の Android Chrome など）は、通常のファイル選択になる。
+  async function openFiles() {
+    if (window.showOpenFilePicker) {
+      try {
+        const hs = await window.showOpenFilePicker({ multiple: true, types: [{ description: '動画', accept: { 'video/*': VIDEO_EXTS.map((e) => '.' + e) } }] });
+        await addHandles(hs); return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        // その他の失敗は通常のファイル選択にフォールバック
+      }
+    }
+    $('fileInput').click();
+  }
+  async function addHandles(hs) {
+    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+    const picked = []; let failed = 0;
+    for (const h of hs) {
+      let f; try { f = await h.getFile(); } catch { continue; }
+      const k = f.name + '|' + f.size;
+      let it = items.find((x) => !x.remote && keyOf(x) === k);
+      if (it) {
+        if (it.url && !it.linked) URL.revokeObjectURL(it.url);
+        Object.assign(it, { ghost: false, handle: h, linked: true, file: f, type: f.type, url: URL.createObjectURL(f), saving: false });
+      } else {
+        it = { id: uid(), name: f.name, size: f.size, type: f.type, url: URL.createObjectURL(f), file: f, handle: h, linked: true, saved: false, remote: false, order: Date.now() + items.length };
+        items.push(it);
+      }
+      try { await dbPut({ id: it.id, name: it.name, size: it.size, type: it.type, handle: h, order: it.order || Date.now() }); it.saved = true; } catch { failed++; }
+      picked.push(it);
+    }
+    if (!picked.length) { toast('動画ファイルが見つかりませんでした'); return; }
+    render(); updateStorage();
+    if (failed) toast('場所を覚えられませんでした（今回のみ再生できます）');
+    play(items.indexOf(picked[0]));
+  }
+
   // ---------- プレイリストの保存（動画本体を保存していなくても、並びと名前は残す） ----------
   // 開き直すと「未読み込み(ghost)」として並び、動画をまとめて選び直すと元の位置に差し込まれる
   let plReady = false;
@@ -322,7 +361,7 @@
   }
   function askPick(it) {
     toast(`「${it.name}」を選んでください。元の動画をまとめて選ぶと、並び順も元に戻ります`);
-    $('fileInput').click();
+    openFiles();
   }
   // 次/前に再生できる動画（未読み込みはとばす）。なければ -1
   function stepIndex(from, dir) {
@@ -558,7 +597,7 @@
       const d = new Date(v.at || 0);
       const when = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
       const sub = document.createElement('div'); sub.className = 'sub';
-      sub.textContent = [when, v.x ? '視聴済み' : (v.d ? `${fmt(v.t)} / ${fmt(v.d)}` : ''), inList >= 0 ? '一覧にあります' : 'タップでファイルを選ぶ'].filter(Boolean).join(' ・ ');
+      sub.textContent = [when, v.x ? '視聴済み' : (v.d ? `${fmt(v.t)} / ${fmt(v.d)}` : ''), inList >= 0 ? '一覧にあります' : 'タップ →「ファイル」→ 同じ動画を選ぶ'].filter(Boolean).join(' ・ ');
       const prog = document.createElement('div'); prog.className = 'prog'; prog.innerHTML = `<i style="width:${v.x ? 100 : (v.d ? Math.min(100, v.t / v.d * 100) : 0)}%"></i>`;
       meta.append(nm, sub, prog);
       const del = document.createElement('button'); del.textContent = '✕'; del.title = '履歴から削除';
@@ -567,7 +606,7 @@
       li.onclick = () => {
         if (inList >= 0) play(inList);
         else if (v.u) addUrl(v.u);
-        else { toast(`「${name}」をもう一度選んでください（続きから再生します）`); $('fileInput').click(); }
+        else { toast(`「${name}」をもう一度選んでください（続きから再生します）`); openFiles(); }
       };
       ul.appendChild(li);
     }
@@ -584,6 +623,7 @@
       ['端末に保存（IndexedDB）', !!window.indexedDB],
       ['オフライン・アプリとして追加', 'serviceWorker' in navigator],
       ['TS形式の変換再生（MediaSource）', !!window.MediaSource],
+      ['ファイルの場所を覚える（履歴からすぐ再生）', !!window.showOpenFilePicker],
       ['フォルダを覚える（SD/フォルダ）', !!window.showDirectoryPicker],
       ['バックグラウンド再生・ロック画面操作', 'mediaSession' in navigator],
       ['ピクチャーインピクチャー', !!(document.pictureInPictureEnabled || HTMLVideoElement.prototype.webkitSetPresentationMode)],
@@ -1255,6 +1295,7 @@
   }
 
   // ---------- ファイル入力 / D&D ----------
+  $('btnOpen').onclick = openFiles; $('btnOpen2').onclick = openFiles;
   $('fileInput').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
   $('btnDir').onclick = openDirectory;
   $('dirInput').onchange = (e) => {
