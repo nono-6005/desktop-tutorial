@@ -93,6 +93,8 @@ Build-free single `index.html` with vanilla JS, like memo and sns-launcher.
 - **Android Chrome に `showDirectoryPicker` は無い**（デスクトップのみ）。「📁 SD/フォルダ」は Android では通常の複数選択ファイルピッカーにフォールバック。フォルダの記憶（ハンドル保存）はデスクトップ向け。
 - **iOS/Android 共通:** `loadedmetadata` 待ちで `play()` すると再生が始まらない端末がある。選択直後に `load()`→`play()`、IndexedDB保存は裏で行う。300MB超は端末にコピーしない。
 - **バックグラウンド再生:** 画面を離すと `<video>` は止まるため `<audio>` に位置を引き継ぐ方式。TS(MediaSource)は引き継げない（未対応）。
+- **Android のファイル選択:** `<input type=file accept>` に `video/*` を入れると「操作の選択（カメラ/ボイスレコーダー/ファイル）」が挟まり、タップしても進まないように見える。`video/*` は使わず拡張子リストだけにする。
+- **プレイリストの永続化:** 本体を保存しない動画も、名前+サイズの並びを localStorage `vp_playlist` に保存し、開き直すと「未読み込み(ghost)」として表示。まとめて選び直すと key(名前|サイズ)で元の位置に差し込む。次/前/自動送りは ghost をとばす。再生履歴は `vp_positions`（n/s/u/x 付き）。
 - **テストのコツ:** Playwright(Chromium)で、`URL.createObjectURL` を差し替えて blob を失敗させるとフォールバック経路を再現できる。時刻入りの検証動画は `geq=lum='255*T/300'` の輝度で作ると、シーク着地位置をピクセルから読める。実機(Android)の確認はユーザーのスクリーンショット頼み。
 
 ### tools (Threadsデモ)

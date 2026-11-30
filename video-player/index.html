@@ -79,6 +79,7 @@
   .item { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 8px;
     background: var(--panel2); border: 1px solid transparent; cursor: pointer; }
   .item.active { border-color: var(--accent); }
+  .item.ghost { opacity: .6; border-style: dashed; border-color: var(--line); }
   .item .meta { flex: 1; min-width: 0; }
   .item .name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
@@ -116,8 +117,8 @@
   <h1>動画プレイヤー</h1>
   <button class="btn" id="btnDir" title="SDカードやフォルダ内の動画を、コピーせずそのまま登録">📁 SD/フォルダ</button>
   <label class="btn primary" for="fileInput">＋ 動画を開く</label>
-  <input type="file" id="dirInput" webkitdirectory multiple accept="video/*,.mkv,.mov,.mp4,.m4v,.webm,.avi,.3gp,.ts,.mts,.m2ts,.mpg,.mpeg">
-  <input type="file" id="fileInput" accept="video/*,.mp4,.m4v,.mov,.qt,.webm,.mkv,.mk3d,.ogv,.ogg,.avi,.wmv,.asf,.flv,.f4v,.3gp,.3g2,.ts,.mts,.m2ts,.m2t,.mpg,.mpeg,.mpe,.m1v,.m2v,.vob,.mxf,.divx,.xvid,.rm,.rmvb,.dv,.hevc,.h264,.264,.y4m" multiple>
+  <input type="file" id="dirInput" webkitdirectory multiple accept=".mkv,.mov,.mp4,.m4v,.webm,.avi,.3gp,.ts,.mts,.m2ts,.mpg,.mpeg">
+  <input type="file" id="fileInput" accept=".mp4,.m4v,.mov,.qt,.webm,.mkv,.mk3d,.ogv,.ogg,.avi,.wmv,.asf,.flv,.f4v,.3gp,.3g2,.ts,.mts,.m2ts,.m2t,.mpg,.mpeg,.mpe,.m1v,.m2v,.vob,.mxf,.divx,.xvid,.rm,.rmvb,.dv,.hevc,.h264,.264,.y4m" multiple>
 </header>
 
 <main>
@@ -217,7 +218,7 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const APP_VER = 'v11';
+  const APP_VER = 'v12';
   const video = $('video'), stage = $('stage'), bgAudio = $('bgAudio');
   let bgActive = false;   // バックグラウンド中は <audio> で再生（動画は止める）
   let userPaused = false; // ユーザー操作で止めたか（ブラウザによる自動停止と区別）
@@ -312,24 +313,49 @@
   }
 
   // ---------- プレイリスト ----------
+  // ---------- プレイリストの保存（動画本体を保存していなくても、並びと名前は残す） ----------
+  // 開き直すと「未読み込み(ghost)」として並び、動画をまとめて選び直すと元の位置に差し込まれる
+  let plReady = false;
+  function savePlaylist() {
+    if (!plReady) return;
+    try { localStorage.setItem('vp_playlist', JSON.stringify(items.slice(0, 500).map((it) => (it.remote ? { u: it.url, n: it.name } : { n: it.name, s: it.size })))); } catch {}
+  }
+  function askPick(it) {
+    toast(`「${it.name}」を選んでください。元の動画をまとめて選ぶと、並び順も元に戻ります`);
+    $('fileInput').click();
+  }
+  // 次/前に再生できる動画（未読み込みはとばす）。なければ -1
+  function stepIndex(from, dir) {
+    for (let j = from + dir; j >= 0 && j < items.length; j += dir) if (!items[j].ghost) return j;
+    return -1;
+  }
+  function playStep(dir) {
+    const j = stepIndex(current, dir);
+    if (j >= 0) play(j);
+    else toast(dir > 0 ? '次の動画がありません' + (items.some((x) => x.ghost) ? '（未読み込みの動画は、選び直すと再生できます）' : '') : '前の動画がありません');
+  }
+
   async function addFiles(files, opts = {}) {
     const vids = [...files].filter((f) => f.type.startsWith('video/') || VIDEO_EXT_RE.test(f.name));
     const subs = [...files].filter((f) => /\.(srt|vtt)$/i.test(f.name));
     if (!vids.length && subs.length) { loadSubtitle(subs[0]); return; }
     if (!vids.length) { toast('動画ファイルが見つかりませんでした'); return; }
-    const firstNew = items.length;
     const save = opts.noSave ? false : $('saveLib').checked;
     if (save && navigator.storage?.persist) navigator.storage.persist().catch(() => {});
     const added = [];
     const LIMIT = 300 * 1024 * 1024; // 大きい動画はアプリ内にコピーしない（スマホの容量・メモリ対策）
     const skipped = vids.filter((f) => save && f.size > LIMIT).length;
     for (const f of vids) {
-      const it = { id: uid(), name: f.name, size: f.size, type: f.type, url: URL.createObjectURL(f), file: f, saved: false, saving: save && f.size <= LIMIT, remote: false, order: Date.now() + items.length };
-      items.push(it); added.push([it, f]);
+      const k = f.name + '|' + f.size;
+      let it = items.find((x) => !x.remote && !x.linked && keyOf(x) === k);   // 同じ動画が一覧にあれば重複させず使い回す
+      if (it && it.ghost) { it.ghost = false; it.url = URL.createObjectURL(f); it.file = f; it.type = f.type; it.saving = save && f.size <= LIMIT; it.order = Date.now() + items.length; }  // 「未読み込み」を埋める
+      else if (it) { if (it.url) URL.revokeObjectURL(it.url); it.url = URL.createObjectURL(f); it.file = f; it.isTs = it.isTs; }
+      else { it = { id: uid(), name: f.name, size: f.size, type: f.type, url: URL.createObjectURL(f), file: f, saved: false, saving: save && f.size <= LIMIT, remote: false, order: Date.now() + items.length }; items.push(it); }
+      added.push([it, f]);
     }
     render();
     // 保存を待たずにすぐ再生する（大きい動画の保存は時間がかかるため）
-    play(firstNew); // 選んだ動画を必ず再生する
+    play(items.indexOf(added[0][0])); // 選んだ動画を必ず再生する
     if (subs.length) loadSubtitle(subs[0]);
     if (skipped) toast(`${skipped} 本は大きいので端末へコピーせず、今回のみ再生します（SD内のファイルはそのまま再生）`);
     if (!save) return;
@@ -430,17 +456,18 @@
   }
 
   function render() {
+    savePlaylist();
     const ul = $('list'); ul.innerHTML = '';
     if (!items.length) { ul.innerHTML = '<li class="empty-list">まだ動画がありません</li>'; return; }
     items.forEach((it, i) => {
       const li = document.createElement('li');
-      li.className = 'item' + (i === current ? ' active' : '');
+      li.className = 'item' + (i === current ? ' active' : '') + (it.ghost ? ' ghost' : '');
       const p = positions[keyOf(it)];
       const pct = p && p.d ? Math.min(100, p.t / p.d * 100) : 0;
       const meta = document.createElement('div'); meta.className = 'meta';
       const name = document.createElement('div'); name.className = 'name'; name.textContent = (i === current ? '▶ ' : '') + it.name; name.title = it.name;
       const sub = document.createElement('div'); sub.className = 'sub';
-      sub.textContent = [it.remote ? 'URL' : fmtSize(it.size), p && p.d ? `${fmt(p.t)} / ${fmt(p.d)}` : '', it.linked ? (it.url ? 'SD/フォルダ' : 'SD/フォルダ・タップで許可') : it.saving ? '保存中…' : it.saved ? '保存済み' : (it.remote ? '' : '一時')].filter(Boolean).join(' ・ ');
+      sub.textContent = [it.remote ? 'URL' : fmtSize(it.size), p && p.d ? `${fmt(p.t)} / ${fmt(p.d)}` : '', it.ghost ? 'タップして選び直し' : it.linked ? (it.url ? 'SD/フォルダ' : 'SD/フォルダ・タップで許可') : it.saving ? '保存中…' : it.saved ? '保存済み' : (it.remote ? '' : '一時')].filter(Boolean).join(' ・ ');
       const prog = document.createElement('div'); prog.className = 'prog'; prog.innerHTML = `<i style="width:${pct}%"></i>`;
       meta.append(name, sub, prog);
       const del = document.createElement('button'); del.textContent = '✕'; del.title = '削除';
@@ -453,6 +480,7 @@
 
   function play(i, autoplay = true) {
     if (i < 0 || i >= items.length) return;
+    if (items[i].ghost) { if (autoplay) askPick(items[i]); return; }
     savePosition(); stopTs();
     current = i; const it = items[i];
     clearAB(); clearSubtitle();
@@ -596,7 +624,7 @@
 
   function onEnded() {
     savePosition(); render(); renderHistory();
-    if (prefs.auto && current < items.length - 1) play(current + 1);
+    if (prefs.auto) { const j = stepIndex(current, 1); if (j >= 0) play(j); }
   }
   video.addEventListener('ended', () => { if (!bgActive) onEnded(); });
   bgAudio.addEventListener('ended', () => { if (bgActive) onEnded(); });
@@ -1040,8 +1068,8 @@
   $('btnPlay').onclick = togglePlay;
   $('btnBack').onclick = () => seekBy(-10);
   $('btnFwd').onclick = () => seekBy(10);
-  $('btnPrev').onclick = () => { if (video.currentTime > 3) video.currentTime = 0; else play(current - 1); };
-  $('btnNext').onclick = () => play(current + 1);
+  $('btnPrev').onclick = () => { if (video.currentTime > 3) video.currentTime = 0; else playStep(-1); };
+  $('btnNext').onclick = () => playStep(1);
 
   const SPEEDS = [...$('speed').options].map((o) => +o.value);
   function setSpeed(v) {
@@ -1172,8 +1200,8 @@
     else if (k === 'f' || k === 'F') toggleFs();
     else if (k === 'p' || k === 'P') togglePip();
     else if (k === 's' || k === 'S') snapshot();
-    else if (k === 'n' || k === 'N') play(current + 1);
-    else if (k === 'b' || k === 'B') play(current - 1);
+    else if (k === 'n' || k === 'N') playStep(1);
+    else if (k === 'b' || k === 'B') playStep(-1);
   });
 
   // ---------- バックグラウンド再生 ----------
@@ -1221,7 +1249,7 @@
     const h = {
       play: () => { userPaused = false; el().play(); }, pause: () => { userPaused = true; el().pause(); },
       seekbackward: () => seekBy(-10), seekforward: () => seekBy(10),
-      previoustrack: () => play(current - 1), nexttrack: () => play(current + 1),
+      previoustrack: () => playStep(-1), nexttrack: () => playStep(1),
     };
     for (const [a, fn] of Object.entries(h)) { try { navigator.mediaSession.setActionHandler(a, fn); } catch {} }
   }
@@ -1259,13 +1287,30 @@
         ? { id: r.id, name: r.name, size: r.size, type: r.type, url: null, handle: r.handle, dirId: r.dirId, linked: true, saved: true, remote: false, order: r.order }
         : { id: r.id, name: r.name, size: r.size, type: r.type, url: URL.createObjectURL(r.blob), file: r.blob, saved: true, remote: false, order: r.order });
     } catch {}
+    // 前回のプレイリストの並びを復元（動画本体が無いものは「未読み込み」として残す）
+    try {
+      const stored = JSON.parse(localStorage.getItem('vp_playlist') || '[]');
+      const byKey = new Map(items.map((it) => [keyOf(it), it]));
+      const ordered = [];
+      for (const e of Array.isArray(stored) ? stored : []) {
+        if (!e || (!e.u && !e.n)) continue;
+        const k = e.u ? 'url:' + e.u : e.n + '|' + e.s;
+        const ex = byKey.get(k);
+        if (ex) { ordered.push(ex); byKey.delete(k); }
+        else if (e.u) ordered.push({ id: uid(), name: e.n || e.u, size: 0, url: e.u, saved: false, remote: true });
+        else ordered.push({ id: uid(), name: e.n, size: e.s || 0, type: '', url: null, ghost: true, saved: false, remote: false });
+      }
+      for (const it of byKey.values()) ordered.push(it);
+      items = ordered;
+    } catch {}
+    plReady = true;
     render(); renderHistory(); updateStorage();
-    if (items.length) {
+    if (items.some((it) => !it.ghost)) {
       // 最後に見ていた動画を選択（自動再生はしない）
-      let best = 0, bestAt = -1;
-      items.forEach((it, i) => { const p = positions[keyOf(it)]; if (p && p.at > bestAt) { bestAt = p.at; best = i; } });
+      let best = -1, bestAt = -1;
+      items.forEach((it, i) => { if (it.ghost) return; const p = positions[keyOf(it)]; if (best < 0 || (p && p.at > bestAt)) { best = i; bestAt = p ? p.at : bestAt; } });
       play(best, false);
-    }
+    } else if (items.length) toast('前回のプレイリストが残っています。タップして動画を選び直してください');
   })();
 
   // ---------- Service Worker ----------
