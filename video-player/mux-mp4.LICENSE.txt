@@ -1,0 +1,4 @@
+mux-mp4.min.js is a build of mux.js 6.3.0 (https://github.com/videojs/mux.js),
+Copyright Brightcove, Inc., licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). It is used unmodified to repackage
+MPEG-TS into fragmented MP4 in the browser (no re-encoding).

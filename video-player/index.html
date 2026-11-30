@@ -209,7 +209,7 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const APP_VER = 'v9';
+  const APP_VER = 'v10';
   const video = $('video'), stage = $('stage'), bgAudio = $('bgAudio');
   let bgActive = false;   // バックグラウンド中は <audio> で再生（動画は止める）
   let userPaused = false; // ユーザー操作で止めたか（ブラウザによる自動停止と区別）
@@ -412,6 +412,7 @@
     if (it.saved) { try { await dbDel(it.id); } catch {} }
     if (!it.remote && it.url) URL.revokeObjectURL(it.url);
     items.splice(i, 1);
+    if (i === current) stopTs();
     if (i === current) {
       current = -1; video.removeAttribute('src'); video.load(); stage.classList.add('empty');
       $('nowTitle').textContent = '動画が選択されていません';
@@ -444,7 +445,7 @@
 
   function play(i, autoplay = true) {
     if (i < 0 || i >= items.length) return;
-    savePosition();
+    savePosition(); stopTs();
     current = i; const it = items[i];
     clearAB(); clearSubtitle();
     stage.classList.remove('empty');
@@ -467,6 +468,7 @@
     setupMediaSession(it);
   }
   function load(it, autoplay) {
+    if (it.isTs && it.file) { startTs(it, autoplay); return; }
     video.src = it.url;
     video.load();
     bgAudio.removeAttribute('src'); bgAudio.load(); bgAudio.playbackRate = prefs.speed; bgAudio.loop = prefs.loop; // 音声側は背景再生に入るまで読み込まない（スマホのメモリ節約）
@@ -645,6 +647,269 @@
     });
   }
 
+  // ---------- MPEG-TS 再生 ----------
+  // Chrome は TS を直接再生できない。mux.js で TS → fMP4 に「組み替え」（再エンコードなし）しながら
+  // MediaSource に流し込む。H.264 映像 + AAC 音声の TS に対応（MPEG-2/HEVC/AC-3 は非対応）。
+  // TS には目次（インデックス）が無いので、シークは「ファイル位置の比例推定 → 実際の時刻を測って補正」で行う。
+  let tsPlayer = null, muxLoading = null;
+  const MB = 1024 * 1024;
+  function loadMux() {
+    if (window.muxjs) return Promise.resolve();
+    if (!muxLoading) muxLoading = new Promise((res, rej) => {
+      const sc = document.createElement('script'); sc.src = './mux-mp4.min.js';
+      sc.onload = res; sc.onerror = () => { muxLoading = null; rej(new Error('変換ライブラリ(mux.js)を読み込めません。オンラインで一度開いてください')); };
+      document.head.appendChild(sc);
+    });
+    return muxLoading;
+  }
+  const isTsFmt = (sn) => !!sn && /^(MPEG-TS|M2TS)/.test(sn.fmt);
+  async function headSniff(f) { try { return sniff(new Uint8Array(await f.slice(0, 512).arrayBuffer())); } catch { return null; } }
+  function tsLayout(u) {
+    if (u.length >= 377 && u[0] === 0x47 && u[188] === 0x47 && u[376] === 0x47) return { pkt: 188, skip: 0 };
+    if (u.length >= 389 && u[4] === 0x47 && u[196] === 0x47 && u[388] === 0x47) return { pkt: 192, skip: 4 };
+    return null;
+  }
+  // 1パケットから PES 先頭の情報を取り出す: { sid, pts|null, rai }（PES が始まらないパケットは null）
+  function pesStart(b, o, lay) {
+    const x = o + lay.skip;
+    if (b[x] !== 0x47 || !(b[x + 1] & 0x40)) return null;
+    const afc = (b[x + 3] >> 4) & 3;
+    if (!(afc & 1)) return null;
+    let p = x + 4, rai = false;
+    if (afc & 2) { const al = b[x + 4]; if (al > 0) rai = !!(b[x + 5] & 0x40); p += 1 + al; }
+    if (p + 14 > x + 188 || b[p] || b[p + 1] || b[p + 2] !== 1) return null;
+    const sid = b[p + 3];
+    let pts = null;
+    if (b[p + 7] & 0x80) pts = (b[p + 9] & 0x0E) * 536870912 + b[p + 10] * 4194304 + (b[p + 11] & 0xFE) * 16384 + b[p + 12] * 128 + (b[p + 13] >> 1);
+    return { sid, pts, rai };
+  }
+  const isVideoSid = (s) => s >= 0xE0 && s <= 0xEF;
+  function scanPts(b, lay) {
+    let min = Infinity, max = -Infinity;
+    for (let o = 0; o + lay.pkt <= b.length; o += lay.pkt) {
+      const r = pesStart(b, o, lay);
+      if (!r || r.pts === null || !(isVideoSid(r.sid) || (r.sid >= 0xC0 && r.sid <= 0xDF))) continue;
+      if (r.pts < min) min = r.pts; if (r.pts > max) max = r.pts;
+    }
+    return isFinite(min) ? { min, max } : null;
+  }
+  // 最後に出てくる「映像のキーフレーム先頭パケット」（なければ映像PES先頭）の位置。チャンクをそこで切る
+  function cutPoint(b, lay) {
+    let plain = -1;
+    for (let o = Math.floor((b.length - lay.pkt) / lay.pkt) * lay.pkt; o > 0; o -= lay.pkt) {
+      const r = pesStart(b, o, lay);
+      if (r && isVideoSid(r.sid)) { if (r.rai) return o; if (plain < 0) plain = o; }
+    }
+    return plain > 0 ? plain : b.length;
+  }
+  function firstKeyframe(b, lay) {
+    let plain = -1;
+    for (let o = 0; o + lay.pkt <= b.length; o += lay.pkt) {
+      const r = pesStart(b, o, lay);
+      if (r && isVideoSid(r.sid)) { if (r.rai) return o; if (plain < 0) plain = o; }
+    }
+    return plain;
+  }
+  function strip192(b, lay) {
+    if (lay.pkt === 188) return b;
+    const n = Math.floor(b.length / 192), out = new Uint8Array(n * 188);
+    for (let i = 0; i < n; i++) out.set(b.subarray(i * 192 + 4, i * 192 + 192), i * 188);
+    return out;
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const hex2 = (n) => n.toString(16).padStart(2, '0');
+  function findStr(u, s, from = 0) {
+    outer: for (let i = from; i + s.length <= u.length; i++) { for (let j = 0; j < s.length; j++) if (u[i + j] !== s.charCodeAt(j)) continue outer; return i; }
+    return -1;
+  }
+
+  function stopTs() {
+    if (!tsPlayer) return;
+    const st = tsPlayer; tsPlayer = null; st.dead = true; st.gen++; if (st.cleanup) st.cleanup();
+    try { URL.revokeObjectURL(st.url); } catch {}
+  }
+  function tsFail(msg) {
+    if (tsPlayer) tsPlayer.failed = true;
+    $('errBox').innerHTML = '<b>▶ TS形式の再生に失敗しました</b>' + msg.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
+    $('errBox').classList.add('show');
+  }
+
+  async function startTs(it, autoplay = true) {
+    stopTs();
+    $('errBox').classList.remove('show');
+    const f = it.file;
+    try { await loadMux(); } catch (e) { tsFail(e.message); return; }
+    if (items[current] !== it) return;
+    const head = new Uint8Array(await f.slice(0, Math.min(f.size, 2 * MB)).arrayBuffer());
+    const lay = tsLayout(head);
+    if (!lay) { tsFail('TS のパケット構造を読み取れませんでした（途中から壊れているか、TS ではありません）'); return; }
+    const tailStart = Math.max(0, Math.floor((f.size - 2 * MB) / lay.pkt) * lay.pkt);
+    const tail = new Uint8Array(await f.slice(tailStart, f.size).arrayBuffer());
+    const hp = scanPts(head, lay), tp = scanPts(tail, lay);
+    const t0 = hp ? hp.min / 90000 : 0;
+    let dur = hp && tp ? (tp.max - hp.min) / 90000 : 0;
+    if (dur < 0) dur += 8589934592 / 90000;       // PTS の巻き戻り（33bit）
+    if (!(dur > 1)) dur = f.size / 500000;         // 取れなければ大まかな推定
+    if (!window.MediaSource) { tsFail('このブラウザは MediaSource に対応していません'); return; }
+
+    const ms = new MediaSource(), url = URL.createObjectURL(ms);
+    const st = { dead: false, gen: 0, sb: null, ms, url, busy: Promise.resolve(), init: null, track: null, dur, t0, size: f.size, lay, f, bps: f.size / dur };
+    tsPlayer = st;
+    video.src = url;
+    await new Promise((r) => ms.addEventListener('sourceopen', r, { once: true }));
+    if (st.dead) return;
+    ms.duration = dur;
+    video.playbackRate = prefs.speed;
+    $('nowTitle').textContent = it.name;
+    toast('TS形式を変換しながら再生します（シークは位置を推定するため少し時間がかかります）');
+
+    const CH = Math.floor(6 * MB / lay.pkt) * lay.pkt;
+    const buffAhead = () => {
+      const b = video.buffered, ct = video.currentTime;
+      for (let i = 0; i < b.length; i++) if (ct >= b.start(i) - 0.3 && ct <= b.end(i)) return b.end(i) - ct;
+      return 0;
+    };
+    const sbIdle = async () => { while (st.sb && st.sb.updating) await sleep(20); };
+    const sbOp = (fn) => new Promise((res, rej) => {
+      const sb = st.sb;
+      const ok = () => { sb.removeEventListener('updateend', ok); sb.removeEventListener('error', er); res(); };
+      const er = () => { sb.removeEventListener('updateend', ok); sb.removeEventListener('error', er); rej(new Error('SourceBuffer error')); };
+      sb.addEventListener('updateend', ok); sb.addEventListener('error', er);
+      try { fn(sb); } catch (e) { sb.removeEventListener('updateend', ok); sb.removeEventListener('error', er); rej(e); }
+    });
+    const evictBehind = async (keep) => {
+      const sb = st.sb; if (!sb || st.dead) return;
+      const ct = video.currentTime;
+      if (sb.buffered.length && ct - sb.buffered.start(0) > keep + 10) { await sbIdle(); try { await sbOp((s) => s.remove(0, ct - keep)); } catch {} }
+    };
+    const ensureSb = (s) => {
+      if (st.sb) return true;
+      const tr = st.track || {};
+      const init = s.initSegment;
+      if (!tr.hasVideo) { tsFail('映像が H.264 ではないため再生できません（MPEG-2 / HEVC(H.265) などの TS は未対応です）。mp4(H.264) に変換してください'); return false; }
+      const codecs = [];
+      const ai = findStr(init, 'avcC');
+      codecs.push(ai >= 0 ? `avc1.${hex2(init[ai + 5])}${hex2(init[ai + 6])}${hex2(init[ai + 7])}` : 'avc1.640028');
+      if (tr.hasAudio) {
+        let aot = 2; const ei = findStr(init, 'esds');
+        if (ei >= 0) for (let k = ei; k < ei + 60 && k + 2 < init.length; k++) if (init[k] === 0x05 && init[k + 1] === 0x02) { aot = init[k + 2] >> 3; break; }
+        codecs.push('mp4a.40.' + (aot || 2));
+      }
+      let mime = `video/mp4; codecs="${codecs.join(',')}"`;
+      if (!MediaSource.isTypeSupported(mime)) {
+        const alt = `video/mp4; codecs="avc1.640028${tr.hasAudio ? ',mp4a.40.2' : ''}"`;
+        if (MediaSource.isTypeSupported(alt)) mime = alt;
+        else { tsFail(`このブラウザは ${mime} に対応していません`); return false; }
+      }
+      try { st.sb = ms.addSourceBuffer(mime); } catch (e) { tsFail('SourceBuffer を作成できませんでした: ' + e.message); return false; }
+      st.sb.timestampOffset = -(t0 - 0.5);
+      st.codecs = codecs.join(',');
+      if (!tr.hasAudio) toast('この TS には AAC 音声がありません（AC-3 等は未対応）。映像のみ再生します');
+      return true;
+    };
+    const append = async (buf, gen) => {
+      for (let tries = 0; tries < 6; tries++) {
+        if (st.dead || gen !== st.gen) return false;
+        await sbIdle();
+        try { await sbOp((sb) => sb.appendBuffer(buf)); return true; }
+        catch (e) {
+          if (e && e.name === 'QuotaExceededError') { await evictBehind(5); await sleep(400); continue; }
+          if (st.dead || gen !== st.gen) return false;
+          throw e;
+        }
+      }
+      return false;
+    };
+
+    async function pump(gen, startPos, onFirst) {
+      const tx = new muxjs.Transmuxer({ keepOriginalTimestamps: true });
+      const segs = [];
+      tx.on('data', (s) => segs.push(s));
+      tx.on('trackinfo', (ti) => { st.track = ti; });
+      let pos = startPos, first = true, sentInit = false;
+      try {
+        while (!st.dead && gen === st.gen && pos < f.size) {
+          while (!st.dead && gen === st.gen) { await evictBehind(30); if (buffAhead() < 45) break; await sleep(400); }
+          if (st.dead || gen !== st.gen) return;
+          const end = Math.min(f.size, pos + CH);
+          const u = new Uint8Array(await f.slice(pos, end).arrayBuffer());
+          const use = end < f.size ? cutPoint(u, lay) : Math.floor(u.length / lay.pkt) * lay.pkt;
+          pos += use || u.length;
+          tx.push(strip192(u.subarray(0, use || u.length), lay));
+          tx.flush();
+          for (const s of segs.splice(0)) {
+            if (!st.sb && !ensureSb(s)) { st.gen++; return; }
+            if (s.initSegment && s.initSegment.byteLength && !st.init) st.init = s.initSegment;
+            const body = s.data;
+            let buf = body;
+            if (!sentInit && st.init) { buf = new Uint8Array(st.init.length + body.length); buf.set(st.init, 0); buf.set(body, st.init.length); sentInit = true; }
+            if (!(await append(buf, gen))) return;
+            if (first) { first = false; if (onFirst) onFirst(); }
+          }
+        }
+        if (!st.dead && gen === st.gen && pos >= f.size && !st.sb) {
+          st.gen++;
+          tsFail(st.track && !st.track.hasVideo ? '映像が H.264 ではないため再生できません（MPEG-2 / HEVC(H.265) などの TS は未対応です）。mp4(H.264) に変換してください' : 'この TS から映像データを取り出せませんでした（壊れている、または暗号化されている可能性があります）');
+          return;
+        }
+        if (!st.dead && gen === st.gen && pos >= f.size) { await sbIdle(); if (ms.readyState === 'open') { try { ms.endOfStream(); } catch {} } }
+      } catch (e) {
+        if (!st.dead && gen === st.gen) tsFail('変換中にエラーが発生しました: ' + ((e && e.message) || e));
+      }
+    }
+
+    const inBuffered = (t) => { const b = video.buffered; for (let i = 0; i < b.length; i++) if (t >= b.start(i) - 0.05 && t <= b.end(i) - 0.3) return true; return false; };
+    async function restartAt(t, tries, forcedOff) {
+      const gen = ++st.gen;
+      await st.busy;
+      if (st.dead || gen !== st.gen) return;
+      if (st.sb) {
+        await sbIdle();
+        try { st.sb.abort(); } catch {}
+        try { await sbOp((sb) => sb.remove(0, Infinity)); } catch {}
+        try { st.sb.timestampOffset = -(t0 - 0.5); } catch {}
+      }
+      let off = forcedOff !== undefined ? forcedOff : Math.max(0, (t / st.dur)) * f.size;
+      off = Math.max(0, Math.min(f.size - lay.pkt, Math.floor(off / lay.pkt) * lay.pkt));
+      let kpos = off;
+      if (off > 0) {
+        const win = new Uint8Array(await f.slice(off, Math.min(f.size, off + 4 * MB)).arrayBuffer());
+        const k = firstKeyframe(win, lay);
+        kpos = off + (k > 0 ? k : 0);
+      }
+      if (st.dead || gen !== st.gen) return;
+      st.busy = pump(gen, kpos, () => {
+        const sb = st.sb;
+        let a = t;
+        if (sb && sb.buffered.length) a = sb.buffered.start(0);
+        if (t > 1 && Math.abs(t - a) > 6 && tries < 4) {
+          const next = kpos + (t - a) * st.bps;
+          setTimeout(() => restartAt(t, tries + 1, next), 0);
+          return;
+        }
+        const target = Math.max(t, a);
+        if (Math.abs(video.currentTime - target) > 0.2 || !inBuffered(video.currentTime)) video.currentTime = target;
+        if (autoplayPending) { autoplayPending = false; video.play().catch((e) => { if (e && e.name === 'NotAllowedError') toast('▶ を押すと再生します'); }); }
+      });
+    }
+
+    let autoplayPending = autoplay;
+    const onSeeking = () => { if (tsPlayer !== st || st.dead) return; if (!inBuffered(video.currentTime)) restartAt(video.currentTime, 0); };
+    const onWaiting = () => {
+      if (tsPlayer !== st || st.dead) return;
+      const b = video.buffered, ct = video.currentTime;
+      for (let i = 0; i < b.length; i++) if (b.start(i) > ct && b.start(i) - ct < 3) { video.currentTime = b.start(i) + 0.01; return; }
+    };
+    video.addEventListener('seeking', onSeeking);
+    video.addEventListener('waiting', onWaiting);
+    st.cleanup = () => { video.removeEventListener('seeking', onSeeking); video.removeEventListener('waiting', onWaiting); };
+
+    const p = positions[keyOf(it)];
+    const startT = p && p.t > 5 && p.t < dur - 5 ? p.t : 0;
+    if (startT) toast(`前回の続き ${fmt(startT)} から再生`);
+    restartAt(startT, 0, startT ? undefined : 0);
+  }
+
   // ---------- 巨大ファイル用：Service Worker 経由の Range ストリーミング ----------
   // blob: URL では開けない巨大ファイル（Android の SD カードなど）を、SW が File.slice() で小分けに返す方式で再試行する
   async function swStream(it) {
@@ -660,8 +925,7 @@
     const d = e.data || {};
     if (d.type === 'need') { const it = items.find((x) => x.id === d.id); if (it && it.file && e.source) e.source.postMessage({ type: 'file', id: it.id, file: it.file }); }
   });
-  video.addEventListener('error', () => {
-    const it = items[current], code = video.error ? video.error.code : 0;
+  function afterVideoError(it, code) {
     if (it && !bgActive && !it.remote && it.file && !it.swTried && (code === 2 || code === 4)) {
       it.swTried = true;
       swStream(it).then((ok) => {
@@ -671,6 +935,19 @@
       return;
     }
     showError();
+  }
+  video.addEventListener('error', () => {
+    const it = items[current], code = video.error ? video.error.code : 0;
+    if (tsPlayer) { if (!tsPlayer.failed) tsFail(`再生中にエラー: ${ERR_NAMES[code] || code}${video.error && video.error.message ? ' / ' + video.error.message : ''}`); return; }
+    if (it && !bgActive && !it.remote && it.file && !it.tsChecked) {
+      it.tsChecked = true;
+      headSniff(it.file).then((sn) => {
+        if (items[current] !== it) return;
+        if (isTsFmt(sn)) { it.isTs = true; startTs(it, true); } else afterVideoError(it, code);
+      });
+      return;
+    }
+    afterVideoError(it, code);
   });
   ['loadstart', 'playing', 'loadeddata'].forEach((ev) => video.addEventListener(ev, () => $('errBox').classList.remove('show')));
 
@@ -841,7 +1118,7 @@
   // 離れた時点で同じ位置から音声側に引き継ぎ、戻ってきたら映像側に戻す。
   const isTouch = (navigator.maxTouchPoints || 0) > 0;
   function startBg() {
-    if (!prefs.bg || bgActive || current < 0 || !items[current] || !items[current].url) return;
+    if (!prefs.bg || bgActive || tsPlayer || current < 0 || !items[current] || !items[current].url) return;
     const it = items[current], t = video.currentTime;
     bgAudio.playbackRate = prefs.speed; bgAudio.volume = video.volume; bgAudio.muted = video.muted; bgAudio.loop = prefs.loop;
     bgActive = true;
@@ -904,7 +1181,7 @@
     try { await dbClear(); } catch {}
     try { await dirClear(); } catch {}
     items.forEach((it) => { if (!it.remote && it.url) URL.revokeObjectURL(it.url); });
-    items = []; current = -1; video.removeAttribute('src'); video.load(); stage.classList.add('empty');
+    stopTs(); items = []; current = -1; video.removeAttribute('src'); video.load(); stage.classList.add('empty');
     $('nowTitle').textContent = '動画が選択されていません'; document.title = '動画プレイヤー';
     clearAB(); render(); updateStorage();
   };

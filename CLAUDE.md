@@ -73,6 +73,7 @@ A PWA video player for files on the device, fully local (no uploads):
 - Keyboard shortcuts, double-tap left/right to seek on mobile, Media Session (lock screen controls)
 - Background playback: on touch devices, when the app is hidden/locked playback hands off to an `<audio>` element at the same position (browsers pause `<video>` in background), and returns to the video on come-back; toggle `prefs.bg`
 - SD card / folder: "📁 SD/フォルダ" uses `showDirectoryPicker` to register videos as links (FileSystemFileHandle stored in IndexedDB, no copy); permission is re-requested on tap after restart. Falls back to a session-only `webkitdirectory` input
+- MPEG-TS playback (files that are really TS but named .mp4, etc.): on a `<video>` error the file header is sniffed; if TS (188/192-byte packets) it is repackaged to fMP4 in the browser with the vendored `video-player/mux-mp4.min.js` (mux.js 6.3.0, Apache-2.0, no re-encode) and fed to MediaSource. H.264 + AAC(ADTS) only. TS has no index, so seeking estimates the byte offset from time, snaps to a keyframe (random_access_indicator), measures the landing time and corrects. No background-audio handoff for TS. The error panel also sniffs the real container/codec
 - Optional direct video URL playback (the SW never caches cross-origin or media requests)
 - Offline support via Service Worker, PWA installation
 
