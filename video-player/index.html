@@ -177,6 +177,11 @@
     </div>
 
     <details>
+      <summary>このブラウザで使える機能</summary>
+      <div class="keys" id="caps" style="grid-template-columns:1fr auto"></div>
+      <p class="label">×の機能は、このブラウザでは使えません。Android は Chrome、パソコンは Chrome / Edge が最も多くの機能に対応します。</p>
+    </details>
+    <details>
       <summary>キーボードショートカット・使い方</summary>
       <div class="keys">
         <kbd>Space</kbd>/<kbd>K</kbd><span>再生 / 一時停止</span>
@@ -200,6 +205,9 @@
     <label class="check"><input type="checkbox" id="saveLib" checked> 端末に保存（次回も一覧に残す）</label>
     <ul class="list" id="list"></ul>
     <div class="storage" id="storage"></div>
+    <h2 style="margin-top:6px"><span>再生履歴</span><button id="btnHistClear" title="履歴を消す">消去</button></h2>
+    <ul class="list" id="hist"></ul>
+    <div class="storage">端末に保存していない動画も、見た位置を記録します。タップするとファイル選択が開き、同じ動画を選ぶと続きから再生します。</div>
   </aside>
 </main>
 
@@ -209,7 +217,7 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const APP_VER = 'v10';
+  const APP_VER = 'v11';
   const video = $('video'), stage = $('stage'), bgAudio = $('bgAudio');
   let bgActive = false;   // バックグラウンド中は <audio> で再生（動画は止める）
   let userPaused = false; // ユーザー操作で止めたか（ブラウザによる自動停止と区別）
@@ -449,6 +457,7 @@
     current = i; const it = items[i];
     clearAB(); clearSubtitle();
     stage.classList.remove('empty');
+    touchHistory(it);
     $('nowTitle').textContent = it.name;
     document.title = it.name + ' - 動画プレイヤー';
     render();
@@ -501,6 +510,60 @@
     if (p && p.t > 5 && bgAudio.duration && p.t < bgAudio.duration - 5) bgAudio.currentTime = p.t;
   }
 
+  // ---------- 再生履歴（動画本体を保存していなくても、見た位置は残す） ----------
+  function touchHistory(it) {
+    const k = keyOf(it), p = positions[k] || { t: 0, d: 0 };
+    positions[k] = Object.assign({}, p, { at: Date.now(), n: it.name, s: it.size, u: it.remote ? it.url : undefined });
+    saveJSON('vp_positions', positions); renderHistory();
+  }
+  function renderHistory() {
+    const ul = $('hist'); if (!ul) return;
+    const rows = Object.entries(positions).filter(([k, v]) => v && (v.n || !k.startsWith('url:'))).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, 50);
+    ul.innerHTML = '';
+    if (!rows.length) { ul.innerHTML = '<li class="empty-list">まだ履歴がありません</li>'; return; }
+    for (const [k, v] of rows) {
+      const name = v.n || k.replace(/\|\d+$/, '');
+      const inList = items.findIndex((it) => keyOf(it) === k);
+      const li = document.createElement('li'); li.className = 'item' + (inList >= 0 && inList === current ? ' active' : '');
+      const meta = document.createElement('div'); meta.className = 'meta';
+      const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = name; nm.title = name;
+      const d = new Date(v.at || 0);
+      const when = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      const sub = document.createElement('div'); sub.className = 'sub';
+      sub.textContent = [when, v.x ? '視聴済み' : (v.d ? `${fmt(v.t)} / ${fmt(v.d)}` : ''), inList >= 0 ? '一覧にあります' : 'タップでファイルを選ぶ'].filter(Boolean).join(' ・ ');
+      const prog = document.createElement('div'); prog.className = 'prog'; prog.innerHTML = `<i style="width:${v.x ? 100 : (v.d ? Math.min(100, v.t / v.d * 100) : 0)}%"></i>`;
+      meta.append(nm, sub, prog);
+      const del = document.createElement('button'); del.textContent = '✕'; del.title = '履歴から削除';
+      del.onclick = (e) => { e.stopPropagation(); delete positions[k]; saveJSON('vp_positions', positions); renderHistory(); render(); };
+      li.append(meta, del);
+      li.onclick = () => {
+        if (inList >= 0) play(inList);
+        else if (v.u) addUrl(v.u);
+        else { toast(`「${name}」をもう一度選んでください（続きから再生します）`); $('fileInput').click(); }
+      };
+      ul.appendChild(li);
+    }
+  }
+  $('btnHistClear').onclick = () => {
+    if (!Object.keys(positions).length || !confirm('再生履歴と、記録した再生位置をすべて消しますか？')) return;
+    for (const k of Object.keys(positions)) delete positions[k];
+    saveJSON('vp_positions', positions); renderHistory(); render();
+  };
+  // このブラウザで使える機能の一覧
+  (function renderCaps() {
+    const caps = [
+      ['動画の再生（mp4 / webm など）', !!document.createElement('video').canPlayType],
+      ['端末に保存（IndexedDB）', !!window.indexedDB],
+      ['オフライン・アプリとして追加', 'serviceWorker' in navigator],
+      ['TS形式の変換再生（MediaSource）', !!window.MediaSource],
+      ['フォルダを覚える（SD/フォルダ）', !!window.showDirectoryPicker],
+      ['バックグラウンド再生・ロック画面操作', 'mediaSession' in navigator],
+      ['ピクチャーインピクチャー', !!(document.pictureInPictureEnabled || HTMLVideoElement.prototype.webkitSetPresentationMode)],
+      ['H.265(HEVC) 再生', !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"')],
+    ];
+    $('caps').innerHTML = caps.map(([n, ok]) => `<span>${n}</span><span style="color:${ok ? '#4ade80' : '#f87171'}">${ok ? '○' : '×'}</span>`).join('');
+  })();
+
   // ---------- 再生位置の記憶 ----------
   let lastSave = 0;
   function savePosition() {
@@ -508,7 +571,7 @@
     if (current < 0 || !items[current] || !isFinite(m.duration)) return;
     const it = items[current];
     const t = m.currentTime >= m.duration - 3 ? 0 : m.currentTime; // 最後まで見たらリセット
-    positions[keyOf(it)] = { t, d: m.duration, at: Date.now() };
+    positions[keyOf(it)] = { t, d: m.duration, at: Date.now(), n: it.name, s: it.size, u: it.remote ? it.url : undefined, x: m.currentTime >= m.duration - 3 ? 1 : 0 };
     const keys = Object.keys(positions);
     if (keys.length > 300) keys.sort((a, b) => positions[a].at - positions[b].at).slice(0, keys.length - 300).forEach((k) => delete positions[k]);
     saveJSON('vp_positions', positions);
@@ -526,13 +589,13 @@
     const it = items[current], p = positions[keyOf(it)]; if (!p) return;
     const bar = li.querySelector('.prog i'); if (bar) bar.style.width = Math.min(100, p.t / p.d * 100) + '%';
   }
-  video.addEventListener('pause', savePosition);
+  video.addEventListener('pause', () => { savePosition(); renderHistory(); });
   bgAudio.addEventListener('pause', () => { if (bgActive) savePosition(); });
   window.addEventListener('pagehide', savePosition);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') savePosition(); });
 
   function onEnded() {
-    savePosition(); render();
+    savePosition(); render(); renderHistory();
     if (prefs.auto && current < items.length - 1) play(current + 1);
   }
   video.addEventListener('ended', () => { if (!bgActive) onEnded(); });
@@ -1196,7 +1259,7 @@
         ? { id: r.id, name: r.name, size: r.size, type: r.type, url: null, handle: r.handle, dirId: r.dirId, linked: true, saved: true, remote: false, order: r.order }
         : { id: r.id, name: r.name, size: r.size, type: r.type, url: URL.createObjectURL(r.blob), file: r.blob, saved: true, remote: false, order: r.order });
     } catch {}
-    render(); updateStorage();
+    render(); renderHistory(); updateStorage();
     if (items.length) {
       // 最後に見ていた動画を選択（自動再生はしない）
       let best = 0, bestAt = -1;
