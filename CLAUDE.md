@@ -62,6 +62,22 @@ A PWA app for capturing screens/windows/tabs (Chrome `getDisplayMedia`):
 Like memo and sns-launcher, this is a build-free single `index.html` with vanilla JS.
 All screenshot data is stored locally in IndexedDB on your device — no external uploads.
 
+### video-player (動画プレイヤー)
+
+A PWA video player for files on the device, fully local (no uploads):
+- Open videos via file picker or drag & drop (multiple → playlist)
+- Optional "端末に保存": stores the video blobs in IndexedDB so the playlist survives reloads
+- Remembers playback position per video (localStorage `vp_positions`) and resumes
+- Speed (0.25–3x), ±10s skip, A-B repeat, loop, continuous play
+- Subtitles (.srt auto-converted to .vtt / .vtt), frame snapshot → PNG, PiP, fullscreen
+- Keyboard shortcuts, double-tap left/right to seek on mobile, Media Session (lock screen controls)
+- Optional direct video URL playback (the SW never caches cross-origin or media requests)
+- Offline support via Service Worker, PWA installation
+
+**Live:** https://nono-6005.github.io/desktop-tutorial/video-player/
+
+Build-free single `index.html` with vanilla JS, like memo and sns-launcher.
+
 ### tools (Threadsデモ)
 
 A build-free HTML page, originally scoped per `PROJECT_PACKAGE.md` (the Lv4 spec this
@@ -132,6 +148,9 @@ See `.claude/skills/podcast-studio.md` for details.
 - `スクショ/index.html` - Screenshot Studio app (capture, gallery, IndexedDB)
 - `スクショ/manifest.json` - Screenshot Studio PWA configuration (scope: `./`, i.e. its own folder)
 - `スクショ/sw.js` - Screenshot Studio Service Worker
+- `video-player/index.html` - Video Player app (playlist, IndexedDB, resume position)
+- `video-player/manifest.json` - Video Player PWA configuration (scope: `./`)
+- `video-player/sw.js` - Video Player Service Worker (skips cross-origin/media requests)
 - `tools/index.html` - Threadsデモ app (localStorage-backed, no login/sync)
 - `tools/app.js` - localStorage CRUD helpers for tools/
 - `tools/README.md` - Docs for tools/ (no setup required)
