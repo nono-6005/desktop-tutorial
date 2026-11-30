@@ -1,0 +1,14 @@
+{
+  "name": "Video Player",
+  "short_name": "動画プレイヤー",
+  "description": "端末内の動画を再生するオフライン対応プレイヤー（再生位置の記憶・速度変更・字幕・ABリピート）",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f0f12",
+  "theme_color": "#0f0f12",
+  "icons": [
+    { "src": "./icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "categories": ["entertainment", "utilities"]
+}
