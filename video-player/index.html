@@ -209,7 +209,7 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const APP_VER = 'v8';
+  const APP_VER = 'v9';
   const video = $('video'), stage = $('stage'), bgAudio = $('bgAudio');
   let bgActive = false;   // バックグラウンド中は <audio> で再生（動画は止める）
   let userPaused = false; // ユーザー操作で止めたか（ブラウザによる自動停止と区別）
@@ -556,6 +556,36 @@
     else { fmt = '不明'; advice = '標準的な動画形式として認識できません。暗号化（DRM保護）・独自形式・破損のいずれかの可能性が高く、ブラウザでは再生できません。パソコンや他のプレイヤー（VLC など）で開けるか確認してください。そちらで再生できる場合は、変換して mp4(H.264) にすると見られます'; }
     return { fmt, ok, advice, hex };
   }
+  // MP4 の最上位ボックス構造とコーデックを調べる（moov の位置・HEVC かどうか等）
+  async function mp4Info(f) {
+    const out = []; let off = 0, moov = null, ended = false;
+    for (let i = 0; i < 16; i++) {
+      if (off >= f.size) { ended = true; break; }
+      const dv = new DataView(await f.slice(off, off + 16).arrayBuffer());
+      if (dv.byteLength < 8) { ended = true; break; }
+      let size = dv.getUint32(0), hdr = 8;
+      const type = String.fromCharCode(dv.getUint8(4), dv.getUint8(5), dv.getUint8(6), dv.getUint8(7));
+      if (size === 1 && dv.byteLength >= 16) { size = Number(dv.getBigUint64(8)); hdr = 16; }
+      else if (size === 0) size = f.size - off;
+      if (size < hdr) { out.push(`${type}(サイズ異常)`); break; }
+      out.push(`${type}(${fmtSize(size)})`);
+      if (type === 'moov' && !moov) moov = { off, size };
+      off += size;
+    }
+    const lines = [`MP4の構造: ${out.join(' → ')}${ended ? '' : ' …'}${moov ? (moov.off > f.size / 2 ? '（moovが末尾：再生開始時に最後まで読みに行く構造）' : '（moovが先頭：ストリーミング向き）') : '（moovが見つかりません）'}`];
+    if (moov && moov.size <= 64 * 1024 * 1024) {
+      try {
+        const txt = new TextDecoder('latin1').decode(new Uint8Array(await f.slice(moov.off, moov.off + moov.size).arrayBuffer()));
+        const has = (t) => txt.includes(t);
+        const v = has('hvc1') || has('hev1') ? 'H.265(HEVC)' : has('avc1') || has('avc3') ? 'H.264' : has('av01') ? 'AV1' : has('vp09') ? 'VP9' : '不明';
+        const a = has('mp4a') ? 'AAC' : has('ac-3') ? 'AC-3' : has('ec-3') ? 'E-AC-3' : has('Opus') ? 'Opus' : has('fLaC') ? 'FLAC' : '不明';
+        const hevcOk = video.canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"') || '×';
+        lines.push(`コーデック: 映像 ${v} / 音声 ${a}` + (v.startsWith('H.265') ? ` ／ このブラウザのHEVC再生: ${hevcOk}` : ''));
+        lines.codec = v;
+      } catch { lines.push('コーデック: moov を読めませんでした'); }
+    }
+    return lines;
+  }
   async function probeFile(f) {
     const GB = 1024 * 1024 * 1024;
     const offs = [...new Set([0, GB, 2 * GB, 3 * GB, 4 * GB, Math.max(0, f.size - 16)])].filter((o) => o < f.size).sort((x, y) => x - y);
@@ -570,8 +600,10 @@
       } catch (e) { res.push(`${label(o)}:失敗(${(e && e.name) || e})`); }
     }
     const readable = !res.some((x) => x.includes('失敗'));
-    const text = `ファイルの読み出しテスト → ${res.join(' / ')}` + (sn ? `\n中身の形式: ${sn.fmt}（先頭バイト: ${sn.hex}）` : '');
-    return { text, sn, readable };
+    let info = [];
+    if (readable && sn && sn.ok && sn.fmt.startsWith('MP4')) { try { info = await mp4Info(f); } catch (e) { info = ['MP4構造の解析に失敗: ' + ((e && e.name) || e)]; } }
+    const text = [`ファイルの読み出しテスト → ${res.join(' / ')}`].concat(sn ? [`中身の形式: ${sn.fmt}（先頭バイト: ${sn.hex}）`] : [], info).join('\n');
+    return { text, sn, readable, codec: info.codec };
   }
   function showError() {
     if (current < 0 || bgActive) return;
@@ -606,6 +638,8 @@
       if (items[current] !== it || !$('errBox').classList.contains('show')) return;
       let t = null;
       if (r.readable && r.sn && !r.sn.ok) t = ['【原因】SDカードは正常に読めています。ファイルの中身が ' + r.sn.fmt + ' で、拡張子(.mp4)と一致していません。', r.sn.advice];
+      else if (r.readable && r.sn && r.sn.ok && r.codec && r.codec.startsWith('H.265') && !video.canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"')) t = ['【原因】映像が H.265(HEVC) で、このブラウザは H.265 を再生できません。H.264 の mp4 に変換すると再生できます'];
+      else if (r.readable && r.sn && r.sn.ok) t = ['【状況】SDカードは正常に読めて、ファイルも MP4 として認識できていますが、ブラウザ（Chrome）が開けませんでした。上の「MP4の構造」「コーデック」の行を確認してください（moov が末尾の巨大ファイル等は、Chrome が開けないことがあります）'];
       else if (!r.readable) t = ['【原因】ファイルの一部が読み出せません。SDカードの接触・ファイル破損、またはアクセス権の問題です。内蔵ストレージにコピーしてから選び直してください'];
       paint(r.text, t);
     });
