@@ -1,10 +1,47 @@
-const CACHE_NAME = 'video-player-v5';
+const CACHE_NAME = 'video-player-v6';
 const ASSETS_TO_CACHE = [
   './index.html',
   './manifest.json',
   './sw.js',
   './icons/icon.svg'
 ];
+
+// ---- 巨大ファイル用: ページから受け取った File を Range リクエストで小分けに返す ----
+const FILES = new Map();
+self.addEventListener('message', (event) => {
+  const d = event.data || {};
+  if (d.type === 'file') FILES.set(d.id, d.file);
+  else if (d.type === 'drop') FILES.delete(d.id);
+});
+async function serveFile(request, id) {
+  let file = FILES.get(id);
+  if (!file) {
+    // SW が再起動されて File を忘れた場合は、ページに再送してもらう
+    const cs = await self.clients.matchAll({ type: 'window' });
+    cs.forEach((c) => c.postMessage({ type: 'need', id }));
+    for (let i = 0; i < 40 && !(file = FILES.get(id)); i++) await new Promise((r) => setTimeout(r, 100));
+    if (!file) return new Response('gone', { status: 404 });
+  }
+  const size = file.size;
+  const m = /bytes=(\d*)-(\d*)/.exec(request.headers.get('range') || '');
+  let start = 0, end = size - 1;
+  if (m) {
+    if (m[1] !== '') { start = Number(m[1]); if (m[2] !== '') end = Number(m[2]); }
+    else if (m[2] !== '') start = Math.max(0, size - Number(m[2]));
+  }
+  if (start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+  end = Math.min(end, size - 1, start + 8 * 1024 * 1024 - 1);
+  return new Response(file.slice(start, end + 1), {
+    status: 206,
+    headers: {
+      'Content-Type': file.type || 'video/mp4',
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(end - start + 1),
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      'Cache-Control': 'no-store',
+    },
+  });
+}
 
 // インストール
 self.addEventListener('install', (event) => {
@@ -40,6 +77,9 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') {
     return;
   }
+
+  const fm = /\/__file\/([^/]+)\//.exec(new URL(event.request.url).pathname);
+  if (fm) { event.respondWith(serveFile(event.request, decodeURIComponent(fm[1]))); return; }
 
   // 外部URLの動画・音声などはキャッシュしない（容量を食い潰さないため）
   const url = new URL(event.request.url);
