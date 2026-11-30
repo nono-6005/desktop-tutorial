@@ -1,9 +1,10 @@
-const CACHE_NAME = 'video-player-v9';
+const CACHE_NAME = 'video-player-v10';
 const ASSETS_TO_CACHE = [
   './index.html',
   './manifest.json',
   './sw.js',
-  './icons/icon.svg'
+  './icons/icon.svg',
+  './mux-mp4.min.js'
 ];
 
 // ---- 巨大ファイル用: ページから受け取った File を Range リクエストで小分けに返す ----
