@@ -312,7 +312,7 @@
     const LIMIT = 300 * 1024 * 1024; // 大きい動画はアプリ内にコピーしない（スマホの容量・メモリ対策）
     const skipped = vids.filter((f) => save && f.size > LIMIT).length;
     for (const f of vids) {
-      const it = { id: uid(), name: f.name, size: f.size, type: f.type, url: URL.createObjectURL(f), saved: false, saving: save && f.size <= LIMIT, remote: false, order: Date.now() + items.length };
+      const it = { id: uid(), name: f.name, size: f.size, type: f.type, url: URL.createObjectURL(f), file: f, saved: false, saving: save && f.size <= LIMIT, remote: false, order: Date.now() + items.length };
       items.push(it); added.push([it, f]);
     }
     render();
@@ -388,7 +388,7 @@
         if (h === targets[targets.length - 1]) return false;
       } catch {}
     }
-    try { it.url = URL.createObjectURL(await it.handle.getFile()); return true; }
+    try { const f = await it.handle.getFile(); it.file = f; it.url = URL.createObjectURL(f); return true; }
     catch (e) {
       if (interactive) toast(e && e.name === 'NotFoundError' ? 'ファイルが見つかりません。SDカードを挿入して、もう一度フォルダを選んでください' : '動画を読み込めませんでした');
       return false;
@@ -532,24 +532,72 @@
   video.addEventListener('ended', () => { if (!bgActive) onEnded(); });
   bgAudio.addEventListener('ended', () => { if (bgActive) onEnded(); });
   const ERR_NAMES = { 1: 'ABORTED（読み込みが中断）', 2: 'NETWORK（ファイルを読み出せない）', 3: 'DECODE（映像/音声をデコードできない）', 4: 'SRC_NOT_SUPPORTED（形式/コーデック非対応、またはファイルにアクセスできない）' };
+  async function probeFile(f) {
+    try {
+      const head = new Uint8Array(await f.slice(0, 32).arrayBuffer());
+      const sig = String.fromCharCode(...head.slice(4, 12));
+      const isMp4 = sig.startsWith('ftyp');
+      await f.slice(Math.max(0, f.size - 16)).arrayBuffer();
+      return `ファイルの読み出し: OK（先頭 ${isMp4 ? 'MP4 ' + sig.slice(4) : '想定外のデータ'}）`;
+    } catch (e) { return `ファイルの読み出し: 失敗 (${(e && e.name) || e})`; }
+  }
   function showError() {
     if (current < 0 || bgActive) return;
     const it = items[current], er = video.error;
-    const code = er ? er.code : 0;
+    const code = er ? er.code : 0, msg = (er && er.message) || '';
     const mime = it.type || (extOf(it.name) === 'mkv' ? 'video/x-matroska' : 'video/' + (extOf(it.name) || 'mp4'));
     const can = video.canPlayType(mime) || '×';
     const lines = [
       it.remote ? 'このURLは再生できませんでした（直接リンク・CORS・形式を確認）' : unplayableMsg(it.name),
-      `エラー: ${ERR_NAMES[code] || code}${er && er.message ? ' / ' + er.message : ''}`,
+      `エラー: ${ERR_NAMES[code] || code}${msg ? ' / ' + msg : ''}`,
       `ファイル: ${it.name} (${fmtSize(it.size) || '?'}) 種類: ${it.type || '不明'} / このブラウザの対応: ${can}`,
     ];
     const tips = [];
-    if (!it.remote && code === 4 && can && can !== '×') tips.push('形式は対応しているので、中の映像コーデックが非対応（HEVC/H.265 など）の可能性が高いです。H.264 の mp4 に変換すると再生できます');
-    if (!it.remote && (code === 2 || code === 4)) tips.push('SDカードのファイルは、読み込み中にアクセス権が切れると失敗します。もう一度「＋ 動画を開く」から選び直してください');
-    $('errBox').innerHTML = '<b>▶ 再生できませんでした</b>' + lines.concat(tips).map((l) => l.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))).join('<br>');
-    $('errBox').classList.add('show');
+    if (!it.remote) {
+      if (/COULD_NOT_OPEN|PIPELINE_ERROR_READ|READ/i.test(msg) || code === 2) {
+        tips.push('動画の「中身」ではなく、ファイルを開く/読み出す段階で失敗しています。巨大ファイル（数GB）やSDカード側の読み出し失敗、ファイル破損が原因のことが多いです');
+        tips.push('対処: ①端末の内蔵ストレージに移して選び直す ②SDカードを挿し直す ③ファイルを分割/圧縮して小さくする（1〜2GB以下だと安定します）');
+      } else if (code === 3 || /NO_SUPPORTED_STREAMS|DECODER|DECODE/i.test(msg)) {
+        tips.push('形式は対応していても、映像コーデックが非対応（HEVC/H.265 など）の可能性があります。H.264 の mp4 に変換すると再生できます');
+      } else if (code === 4) {
+        tips.push('もう一度「＋ 動画を開く」から選び直してください（SDカードは読み込み中にアクセス権が切れると失敗します）');
+      }
+    }
+    const esc = (l) => l.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
+    const paint = (extra) => {
+      $('errBox').innerHTML = '<b>▶ 再生できませんでした</b>' + lines.concat(extra ? [extra] : [], tips).map(esc).join('<br>');
+      $('errBox').classList.add('show');
+    };
+    paint('');
+    if (it.file) probeFile(it.file).then((r) => { if (items[current] === it && $('errBox').classList.contains('show')) paint(r + (it.swTried ? ' / 別方式(ストリーミング)でも失敗' : '')); });
   }
-  video.addEventListener('error', showError);
+
+  // ---------- 巨大ファイル用：Service Worker 経由の Range ストリーミング ----------
+  // blob: URL では開けない巨大ファイル（Android の SD カードなど）を、SW が File.slice() で小分けに返す方式で再試行する
+  async function swStream(it) {
+    if (!('serviceWorker' in navigator) || !it.file || !navigator.serviceWorker.controller) return false;
+    try {
+      navigator.serviceWorker.controller.postMessage({ type: 'file', id: it.id, file: it.file });
+      it.url = new URL('./__file/' + encodeURIComponent(it.id) + '/' + encodeURIComponent(it.name), location.href).href;
+      return true;
+    } catch { return false; }
+  }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => {
+    const d = e.data || {};
+    if (d.type === 'need') { const it = items.find((x) => x.id === d.id); if (it && it.file && e.source) e.source.postMessage({ type: 'file', id: it.id, file: it.file }); }
+  });
+  video.addEventListener('error', () => {
+    const it = items[current], code = video.error ? video.error.code : 0;
+    if (it && !bgActive && !it.remote && it.file && !it.swTried && (code === 2 || code === 4)) {
+      it.swTried = true;
+      swStream(it).then((ok) => {
+        if (items[current] !== it) return;
+        if (ok) { toast('別の方式で読み込み直しています…'); load(it, true); } else showError();
+      });
+      return;
+    }
+    showError();
+  });
   ['loadstart', 'playing', 'loadeddata'].forEach((ev) => video.addEventListener(ev, () => $('errBox').classList.remove('show')));
 
   function unplayableMsg(name) {
@@ -795,7 +843,7 @@
       try { for (const d of await dirAll()) dirHandles.set(d.id, d.handle); } catch {}
       items = recs.map((r) => r.handle
         ? { id: r.id, name: r.name, size: r.size, type: r.type, url: null, handle: r.handle, dirId: r.dirId, linked: true, saved: true, remote: false, order: r.order }
-        : { id: r.id, name: r.name, size: r.size, type: r.type, url: URL.createObjectURL(r.blob), saved: true, remote: false, order: r.order });
+        : { id: r.id, name: r.name, size: r.size, type: r.type, url: URL.createObjectURL(r.blob), file: r.blob, saved: true, remote: false, order: r.order });
     } catch {}
     render(); updateStorage();
     if (items.length) {
