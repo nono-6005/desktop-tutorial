@@ -81,6 +81,20 @@ A PWA video player for files on the device, fully local (no uploads):
 
 Build-free single `index.html` with vanilla JS, like memo and sns-launcher.
 
+#### video-player: 調査で分かったこと（Android Chrome + SDカード）
+
+- **拡張子は当てにならない。** SDカードの `.mp4`（5GB / 1.1GB）の中身が MPEG-TS だった。Androidのファイル情報画面の「MP4」は拡張子による表示で、中身の証明にならない。症状は `DEMUXER_ERROR_COULD_NOT_OPEN: open context failed`（= コーデック非対応ではなく、コンテナを開けない）。
+- **最初に疑うのはSDカードやファイルサイズではなく、中身の形式。** 再生失敗時の赤いエラーパネル（読み出しテスト・先頭バイトの形式判定・MP4構造/コーデック）で切り分ける。読み出しテストが先頭/1〜4GB/末尾ですべてOKなら、SDカード・5GB超は原因ではない。
+- **誤診の教訓:** 「HEVCの可能性」「巨大ファイルで開けない」と先に推測したが外れた。診断パネルで事実を取ってから直すこと。blob URL 失敗時の SW Range ストリーミング再試行は残してあるが、今回の原因には効かなかった。
+- **TSの再生:** Chrome は TS を直接再生できない。mux.js(同梱, Apache-2.0)で fMP4 に組み替え、MediaSource へ。H.264+AAC(ADTS)のみ。MPEG-2/HEVC/AC-3 は不可。ffmpeg の `-mpegts_m2ts_mode 1` は AAC を stream_type 0x06 で書くため mux.js が音声を拾えない（テスト作成時の癖。実機のM2TSは AC-3 が多く、いずれにせよ非対応）。
+- **シーク:** TS に目次は無い。時刻→バイト位置を比例推定 → `random_access_indicator` のキーフレームへ丸め → 着地時刻を測って補正（最大4回）。`keepOriginalTimestamps: true` + `sb.timestampOffset = -(t0-0.5)`。
+- **mux.js のAPI:** `mux-mp4.min.js` のグローバルは `muxjs.Transmuxer`（`muxjs.mp4.Transmuxer` ではない）。
+- **保存先をSDカードにはできない。** ブラウザ/PWAのIndexedDBの保存先はブラウザが決める。SD内の動画は「コピーせず直接再生」するのが上限。ダウンロードの保存先だけは Chrome 設定で変更可。
+- **Android Chrome に `showDirectoryPicker` は無い**（デスクトップのみ）。「📁 SD/フォルダ」は Android では通常の複数選択ファイルピッカーにフォールバック。フォルダの記憶（ハンドル保存）はデスクトップ向け。
+- **iOS/Android 共通:** `loadedmetadata` 待ちで `play()` すると再生が始まらない端末がある。選択直後に `load()`→`play()`、IndexedDB保存は裏で行う。300MB超は端末にコピーしない。
+- **バックグラウンド再生:** 画面を離すと `<video>` は止まるため `<audio>` に位置を引き継ぐ方式。TS(MediaSource)は引き継げない（未対応）。
+- **テストのコツ:** Playwright(Chromium)で、`URL.createObjectURL` を差し替えて blob を失敗させるとフォールバック経路を再現できる。時刻入りの検証動画は `geq=lum='255*T/300'` の輝度で作ると、シーク着地位置をピクセルから読める。実機(Android)の確認はユーザーのスクリーンショット頼み。
+
 ### tools (Threadsデモ)
 
 A build-free HTML page, originally scoped per `PROJECT_PACKAGE.md` (the Lv4 spec this
