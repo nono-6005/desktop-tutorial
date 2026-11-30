@@ -47,6 +47,10 @@
   .stage.empty .drop { display: flex; }
   .drop .big { font-size: 48px; }
   .stage.dragover { outline: 3px dashed var(--accent); outline-offset: -6px; }
+  .errbox { position: absolute; left: 8px; right: 8px; top: 8px; z-index: 5; background: rgba(120,20,20,.92); color: #fff;
+    border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.5; display: none; word-break: break-all; }
+  .errbox.show { display: block; }
+  .errbox b { display: block; font-size: 13.5px; margin-bottom: 4px; }
   .flash { position: absolute; top: 50%; transform: translateY(-50%); background: rgba(0,0,0,.6);
     color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 15px; pointer-events: none;
     opacity: 0; transition: opacity .25s; }
@@ -111,7 +115,7 @@
   <h1>動画プレイヤー</h1>
   <button class="btn" id="btnDir" title="SDカードやフォルダ内の動画を、コピーせずそのまま登録">📁 SD/フォルダ</button>
   <label class="btn primary" for="fileInput">＋ 動画を開く</label>
-  <input type="file" id="dirInput" webkitdirectory multiple>
+  <input type="file" id="dirInput" webkitdirectory multiple accept="video/*,.mkv,.mov,.mp4,.m4v,.webm,.avi,.3gp,.ts,.mts,.m2ts,.mpg,.mpeg">
   <input type="file" id="fileInput" accept="video/*,.mp4,.m4v,.mov,.qt,.webm,.mkv,.mk3d,.ogv,.ogg,.avi,.wmv,.asf,.flv,.f4v,.3gp,.3g2,.ts,.mts,.m2ts,.m2t,.mpg,.mpeg,.mpe,.m1v,.m2v,.vob,.mxf,.divx,.xvid,.rm,.rmvb,.dv,.hevc,.h264,.264,.y4m" multiple>
 </header>
 
@@ -119,7 +123,7 @@
   <section>
     <div class="stage empty" id="stage">
       <video id="video" controls playsinline preload="metadata"></video>
-      <audio id="bgAudio" preload="metadata" style="display:none"></audio>
+      <audio id="bgAudio" preload="none" style="display:none"></audio>
       <div class="tapzone l" id="tapL"></div>
       <div class="tapzone r" id="tapR"></div>
       <div class="drop">
@@ -127,6 +131,7 @@
         <div>動画ファイルをここにドラッグ＆ドロップ<br>または「＋ 動画を開く」</div>
         <label class="btn" for="fileInput">ファイルを選ぶ</label>
       </div>
+      <div class="errbox" id="errBox"></div>
       <div class="flash center" id="flashC"></div>
       <div class="flash left" id="flashL"></div>
       <div class="flash right" id="flashR"></div>
@@ -304,17 +309,21 @@
     const save = opts.noSave ? false : $('saveLib').checked;
     if (save && navigator.storage?.persist) navigator.storage.persist().catch(() => {});
     const added = [];
+    const LIMIT = 300 * 1024 * 1024; // 大きい動画はアプリ内にコピーしない（スマホの容量・メモリ対策）
+    const skipped = vids.filter((f) => save && f.size > LIMIT).length;
     for (const f of vids) {
-      const it = { id: uid(), name: f.name, size: f.size, type: f.type, url: URL.createObjectURL(f), saved: false, saving: save, remote: false, order: Date.now() + items.length };
+      const it = { id: uid(), name: f.name, size: f.size, type: f.type, url: URL.createObjectURL(f), saved: false, saving: save && f.size <= LIMIT, remote: false, order: Date.now() + items.length };
       items.push(it); added.push([it, f]);
     }
     render();
     // 保存を待たずにすぐ再生する（大きい動画の保存は時間がかかるため）
     play(firstNew); // 選んだ動画を必ず再生する
     if (subs.length) loadSubtitle(subs[0]);
+    if (skipped) toast(`${skipped} 本は大きいので端末へコピーせず、今回のみ再生します（SD内のファイルはそのまま再生）`);
     if (!save) return;
     let failed = 0;
     for (const [it, f] of added) {
+      if (!it.saving) continue;
       try { await dbPut({ id: it.id, name: f.name, size: f.size, type: f.type, blob: f, order: it.order }); it.saved = items.includes(it); }
       catch (e) { failed++; }
       it.saving = false;
@@ -336,7 +345,12 @@
     }
   }
   async function openDirectory() {
-    if (!window.showDirectoryPicker) { $('dirInput').click(); return; }
+    if (!window.showDirectoryPicker) {
+      // Android Chrome などはフォルダ選択がないため、通常のファイル選択（複数可）でSDカードを開く
+      if (isTouch) $('dirInput').removeAttribute('webkitdirectory');
+      toast(isTouch ? 'SDカードを選び、フォルダ内の動画を選択してください（複数選択可）' : 'フォルダを選んでください');
+      $('dirInput').click(); return;
+    }
     let dir;
     try { dir = await window.showDirectoryPicker({ mode: 'read' }); }
     catch (e) { if (e && e.name !== 'AbortError') toast('フォルダを開けませんでした'); return; }
@@ -451,7 +465,7 @@
   function load(it, autoplay) {
     video.src = it.url;
     video.load();
-    bgAudio.src = it.url; bgAudio.playbackRate = prefs.speed; bgAudio.loop = prefs.loop;
+    bgAudio.removeAttribute('src'); bgAudio.load(); bgAudio.playbackRate = prefs.speed; bgAudio.loop = prefs.loop; // 音声側は背景再生に入るまで読み込まない（スマホのメモリ節約）
     const resume = () => {
       if (items[current] !== it) return;
       const p = positions[keyOf(it)];
@@ -462,7 +476,8 @@
     else video.addEventListener('loadedmetadata', resume, { once: true });
     if (bgActive) {
       // バックグラウンド中は音声側で次の動画を再生する
-      if (bgAudio.readyState >= 1) resumeAudio(it); else bgAudio.addEventListener('loadedmetadata', () => resumeAudio(it), { once: true });
+      bgAudio.src = it.url;
+      bgAudio.addEventListener('loadedmetadata', () => resumeAudio(it), { once: true });
       if (autoplay) bgAudio.play().catch(() => {});
       return;
     }
@@ -516,11 +531,26 @@
   }
   video.addEventListener('ended', () => { if (!bgActive) onEnded(); });
   bgAudio.addEventListener('ended', () => { if (bgActive) onEnded(); });
-  video.addEventListener('error', () => {
-    if (current < 0) return;
-    const it = items[current];
-    toast(it.remote ? 'このURLは再生できませんでした（直接リンク・CORS・形式を確認）' : unplayableMsg(it.name));
-  });
+  const ERR_NAMES = { 1: 'ABORTED（読み込みが中断）', 2: 'NETWORK（ファイルを読み出せない）', 3: 'DECODE（映像/音声をデコードできない）', 4: 'SRC_NOT_SUPPORTED（形式/コーデック非対応、またはファイルにアクセスできない）' };
+  function showError() {
+    if (current < 0 || bgActive) return;
+    const it = items[current], er = video.error;
+    const code = er ? er.code : 0;
+    const mime = it.type || (extOf(it.name) === 'mkv' ? 'video/x-matroska' : 'video/' + (extOf(it.name) || 'mp4'));
+    const can = video.canPlayType(mime) || '×';
+    const lines = [
+      it.remote ? 'このURLは再生できませんでした（直接リンク・CORS・形式を確認）' : unplayableMsg(it.name),
+      `エラー: ${ERR_NAMES[code] || code}${er && er.message ? ' / ' + er.message : ''}`,
+      `ファイル: ${it.name} (${fmtSize(it.size) || '?'}) 種類: ${it.type || '不明'} / このブラウザの対応: ${can}`,
+    ];
+    const tips = [];
+    if (!it.remote && code === 4 && can && can !== '×') tips.push('形式は対応しているので、中の映像コーデックが非対応（HEVC/H.265 など）の可能性が高いです。H.264 の mp4 に変換すると再生できます');
+    if (!it.remote && (code === 2 || code === 4)) tips.push('SDカードのファイルは、読み込み中にアクセス権が切れると失敗します。もう一度「＋ 動画を開く」から選び直してください');
+    $('errBox').innerHTML = '<b>▶ 再生できませんでした</b>' + lines.concat(tips).map((l) => l.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))).join('<br>');
+    $('errBox').classList.add('show');
+  }
+  video.addEventListener('error', showError);
+  ['loadstart', 'playing', 'loadeddata'].forEach((ev) => video.addEventListener(ev, () => $('errBox').classList.remove('show')));
 
   function unplayableMsg(name) {
     const e = extOf(name);
@@ -690,11 +720,13 @@
   const isTouch = (navigator.maxTouchPoints || 0) > 0;
   function startBg() {
     if (!prefs.bg || bgActive || current < 0 || !items[current] || !items[current].url) return;
-    if (bgAudio.getAttribute('src') !== items[current].url && bgAudio.src !== items[current].url) return;
-    const t = video.currentTime;
+    const it = items[current], t = video.currentTime;
     bgAudio.playbackRate = prefs.speed; bgAudio.volume = video.volume; bgAudio.muted = video.muted; bgAudio.loop = prefs.loop;
     bgActive = true;
-    try { if (bgAudio.readyState >= 1) bgAudio.currentTime = t; } catch {}
+    if (bgAudio.src !== it.url) {
+      bgAudio.src = it.url;
+      bgAudio.addEventListener('loadedmetadata', () => { try { bgAudio.currentTime = t; } catch {} }, { once: true });
+    } else { try { bgAudio.currentTime = t; } catch {} }
     const pr = bgAudio.play();
     if (pr && pr.catch) pr.catch(() => { bgActive = false; });
     video.pause();
@@ -738,7 +770,7 @@
   $('dirInput').onchange = (e) => {
     const n = e.target.files.length;
     // フォルダ選択に未対応のブラウザ：コピーせず今回のみ再生（次回は再度選ぶ）
-    if (n) { toast('このブラウザではフォルダの記憶に未対応です。今回のみ再生します'); addFiles(e.target.files, { noSave: true }); }
+    if (n) { if (!isTouch) toast('このブラウザではフォルダの記憶に未対応です。今回のみ再生します'); addFiles(e.target.files, { noSave: true }); }
     e.target.value = '';
   };
   ['dragenter', 'dragover'].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); stage.classList.add('dragover'); }));
