@@ -94,6 +94,7 @@ Build-free single `index.html` with vanilla JS, like memo and sns-launcher.
 - **iOS/Android 共通:** `loadedmetadata` 待ちで `play()` すると再生が始まらない端末がある。選択直後に `load()`→`play()`、IndexedDB保存は裏で行う。300MB超は端末にコピーしない。
 - **バックグラウンド再生:** 画面を離すと `<video>` は止まるため `<audio>` に位置を引き継ぐ方式。TS(MediaSource)は引き継げない（未対応）。
 - **Android のファイル選択:** `<input type=file accept>` に `video/*` を入れると「操作の選択（カメラ/ボイスレコーダー/ファイル）」が挟まり、タップしても進まないように見える。`video/*` は使わず拡張子リストだけにする。
+- **ファイルの場所を覚える:** `showOpenFilePicker` が使えるブラウザでは「＋ 動画を開く」がハンドルを IndexedDB に保存（linked 項目）し、開き直しても履歴/一覧からそのまま再生（許可の確認のみ）。使えないブラウザ（現状の Android Chrome 想定）では通常の `<input type=file>` になり、Chrome が必ず「操作の選択（カメラ/ボイスレコーダー/ファイル）」を挟む（`video/*` を外しても拡張子→video/xxx に変換されるため消せない）。履歴のタップ→選び直しが必要なのはブラウザの制限。「このブラウザで使える機能」の○×で実機の対応を確認できる。
 - **プレイリストの永続化:** 本体を保存しない動画も、名前+サイズの並びを localStorage `vp_playlist` に保存し、開き直すと「未読み込み(ghost)」として表示。まとめて選び直すと key(名前|サイズ)で元の位置に差し込む。次/前/自動送りは ghost をとばす。再生履歴は `vp_positions`（n/s/u/x 付き）。
 - **テストのコツ:** Playwright(Chromium)で、`URL.createObjectURL` を差し替えて blob を失敗させるとフォールバック経路を再現できる。時刻入りの検証動画は `geq=lum='255*T/300'` の輝度で作ると、シーク着地位置をピクセルから読める。実機(Android)の確認はユーザーのスクリーンショット頼み。
 
