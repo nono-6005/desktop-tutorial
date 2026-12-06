@@ -148,6 +148,20 @@ optional AI-assisted title/description generation) to any GitHub repository. Unl
 
 See `.claude/skills/podcast-studio.md` for details.
 
+### /new-pwa-app
+
+Generic workflow for creating (or fixing) a build-free single-`index.html` PWA in its own
+folder: scaffold from templates, implement, verify with Playwright, update docs, PR,
+auto-merge, confirm deploy, report the live URL. Includes the Android/iOS/SW lessons
+learned from video-player.
+
+```
+bash .claude/skills/new-pwa-app/scaffold.sh <folder> "<App Name>" "#4c1d95" "🎬"
+node .claude/skills/new-pwa-app/verify.js http://localhost:8765/<folder>/
+```
+
+See `.claude/skills/new-pwa-app/SKILL.md` for details.
+
 ## Development
 
 - Branch: `ccr-565aa327-64pw8q` (feature development)
