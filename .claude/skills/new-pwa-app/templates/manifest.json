@@ -1,0 +1,13 @@
+{
+  "name": "{{APP_NAME}}",
+  "short_name": "{{SHORT_NAME}}",
+  "description": "{{APP_DESCRIPTION}}",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "{{THEME_COLOR}}",
+  "theme_color": "{{THEME_COLOR}}",
+  "icons": [
+    { "src": "./icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
